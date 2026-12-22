@@ -39,7 +39,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
-- One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write.
+- One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.
 - Xray's own error can quote a user ID or a key. Do not print it where the journal keeps it.
 - The socks/http inbound defaults to `0.0.0.0` with no auth.
 - Probe cost grows with the whole pool, not per subscription.
