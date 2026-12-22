@@ -38,6 +38,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
+- One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name.
 - The socks/http inbound defaults to `0.0.0.0` with no auth.
 - Probe cost grows with the whole pool, not per subscription.
 
@@ -62,6 +63,8 @@ docker compose -f telegram/docker-compose.yml config -q
 ```
 
 `wg-peer.sh selftest` needs `wg`, `jq` and `qrencode`.
+`python3 sub2xray.py selftest --xray PATH` also loads every supported link type into a real xray binary. It runs `xray -test` only, starts no service, and needs the geo `.dat` files beside the binary or in `XRAY_LOCATION_ASSET`.
+Run it when a change touches the generated config, and against each new Xray release.
 `nftables.conf` can be syntax-checked with `unshare -rn nft -c -f` on a copy, after replacing `$XRAY_USER` with a user that exists, because `meta skuid` needs a real user at parse time.
 Run any check that needs an edited script in a scratch copy, never in the checkout.
 
