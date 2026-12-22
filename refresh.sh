@@ -149,6 +149,9 @@ restart_stack() {
     xray -test -confdir "$CONFDIR" >&2 || true
     return 1
   fi
+  # xray can log its first failures before the restart returns, so the window
+  # opens ahead of it. Whole seconds would let in failures of the old process.
+  WINDOW="@$(date +%s.%N)"
   systemctl restart xray.service xray-nftables.service
   RESTARTED_AT=$(date +%s)
 }
@@ -213,7 +216,7 @@ settle() {
   # And a prune is always followed by a restart: the running service keeps its
   # old config, so without one it goes on dialling the nodes just deleted and
   # goes on logging them as failures, which reads as a pool that never settles.
-  local deadline quiet_since now since before after rc out
+  local deadline quiet_since now before after rc out
   restart_stack || return 1
   quiet_since=$RESTARTED_AT
   deadline=$(( $(date +%s) + MAX ))
@@ -224,10 +227,9 @@ settle() {
       say "gave up after ${MAX}s with the pool still failing - nothing published"
       return 1
     fi
-    since=$(( now - RESTARTED_AT ))
     before=$(pool_size)
     rc=0
-    out=$(XRAY_CONFDIR="$CONFDIR" ALIVE_SINCE="-${since}s" "$DIR/alive.sh" --prune 2>&1) || rc=$?
+    out=$(XRAY_CONFDIR="$CONFDIR" ALIVE_SINCE="$WINDOW" "$DIR/alive.sh" --prune 2>&1) || rc=$?
     after=$(pool_size)
     if (( rc == 2 )); then
       # ALIVE_MIN fired: everything failed at once, which is nearly always the
@@ -461,6 +463,29 @@ cmp -s "$work/out/working.txt" "$work/out/expected" \
   || die "a cycle that did not settle overwrote the published list"
 ok "a cycle that cannot settle leaves the last good list in place"
 
+# A fast xray reports a refused node before `systemctl restart` returns. The old
+# process can log right up to that restart, and its failures must not count.
+stub xray <<'EOF'
+[[ "${1:-}" == "-test" ]] || exit 1
+date +%s.%N > "$CALLS.old"
+EOF
+stub systemctl <<'EOF'
+echo "systemctl $*" >> "$CALLS"
+[[ "$1" != restart ]] || { date +%s.%N > "$CALLS.new"; sleep 1.1; }
+EOF
+stub journalctl <<'EOF'
+while [[ "$1" != --since ]]; do shift; done
+from=$(date -d "${2/%s/ sec}" +%s.%N)
+for f in "1 $(cat "$CALLS.old")" "2 $(cat "$CALLS.new")"; do
+  awk -v from="$from" -v at="${f#* }" 'BEGIN { exit !(at >= from) }' || continue
+  echo "vpn xray[1]: [Warning] app/observatory/burst: error ping https://x with prox-test-${f%% *}: EOF"
+done
+EOF
+out=$(run) || die "a cycle with an early failure exited non-zero: $out"
+grep -q 'pruned 1, 2 left' <<<"$out" || die "the early failure was missed, or an old one counted: $out"
+grep -q 'b.example' "$work/out/working.txt" && die "the node that failed early was published"
+ok "a failure logged before the restart returns is pruned, one from the old process is not"
+
 echo "selftest ok"
 }
 
@@ -484,6 +509,7 @@ flock -n 9 || { say "another refresh is already running - exiting"; exit 0; }
 
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 RESTARTED_AT=0
+WINDOW=
 
 say "refresh starting, confdir $CONFDIR"
 check_exempt || true      # a warning, not a refusal: the retry may still work
