@@ -166,6 +166,10 @@ The first three are skipped on an older Xray too, although it still carries some
 For the last one, `pool` runs `xray -test` on the nodes alone, which starts nothing.
 Without `xray` in `PATH` it says so and keeps those links.
 
+`pool` also skips an XHTTP link whose host is not an ASCII host name, such as `@channel` or a name with a space.
+`xray -test` accepts such a node, but it can crash a running Xray, 26.3.27 above all.
+A host with non-ASCII letters is skipped too, unless the link already gives it in its `xn--` form.
+
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.
 

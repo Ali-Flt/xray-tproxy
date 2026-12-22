@@ -191,6 +191,30 @@ def url_path(path):
     return path
 
 
+def url_host(host):
+    """An XHTTP host xray can build a request from, or a refusal.
+
+    `xray -test` passes any host, but a probe of the node can then end a running
+    xray. 26.3.27 dies over each host that does not fit in a URL. Later
+    releases, 26.12.22 included, can still die over a non-ASCII host that has
+    no punycode form. Other non-ASCII names work, but are refused with them:
+    written in punycode, they pass.
+
+    A link without host and sni falls back to its server's address. An IPv6
+    one needs brackets, so it gets them. Its zone names an interface of one
+    machine, so it goes.
+    """
+    literal = re.fullmatch(r"\[(.*)\](:[0-9]*)?", host)
+    address, port = literal.groups("") if literal else (host, "")
+    try:
+        return f"[{ipaddress.IPv6Address(address.partition('%')[0])}]{port}"
+    except ValueError:
+        pass
+    if re.fullmatch(r"[^\x00-\x20#/:?@\[\\^`{|}\x7f-\U0010ffff]+(:[0-9]*)?", host):
+        return host
+    raise Refusal("the XHTTP host is not an ASCII host name")
+
+
 def security_type(value, proto):
     """The transport security xray will accept, or a refusal.
 
@@ -264,7 +288,7 @@ def stream(net, security, sni, host, path, service, fp, pbk, sid):
         # host is optional — if absent, serverName is used.
         ss["xhttpSettings"] = {
             "path": url_path(path or "/"),
-            "host": host or sni,
+            "host": url_host(host or sni),
         }
     elif net == "httpupgrade":
         ss["httpupgradeSettings"] = {"path": url_path(path or "/"), "host": host or sni}
@@ -1472,6 +1496,28 @@ def _selftest():
     assert url_path("?ed=2048") == "/?ed=2048"
     assert url_path("/keep") == "/keep"
 
+    # ---- an XHTTP host that is no ASCII host name is refused -------------
+    # Xray passes such a node in its test, and can then die at the first probe.
+    def xhttp_host(server, query):
+        return parse(f"vless://u@{server}:443?security=tls&type=xhttp&{urlencode(query)}",
+                     "t")["streamSettings"]["xhttpSettings"]["host"]
+    # A server known only by its address is a good node.
+    assert xhttp_host("192.0.2.1", {}) == "192.0.2.1"
+    assert xhttp_host("[2001:db8::1]", {}) == "[2001:db8::1]"
+    assert xhttp_host("[fe80::1%25eth0]", {}) == "[fe80::1]"
+    for ok in ("cdn.example", "cdn.example:8443", "a_b.example.", "a.example,b.example",
+               "xn--bcher-kva.example", "[2001:db8::1]:8443"):
+        assert xhttp_host("192.0.2.1", {"host": ok}) == ok
+    for bad in ("@channel", "cdn.example ", "https://cdn.example/", "cdn.example:443:443",
+                "cdn.example:https", "[cdn.example]", "a[2001:db8::1]",
+                "[2001:db8::1]:https", "[2001:db8::1]a",
+                *(f"cdn{c}example" for c in "\0\t\x7f#/?\\^`{|}é\ufffd\U0001f600")):
+        for field in ("host", "sni"):
+            try:
+                xhttp_host("192.0.2.1", {field: bad}); assert False, f"{field} {bad!r}"
+            except Refusal as e:
+                assert "host" in str(e), e
+
     # ⚠ security is whitelisted, because an unknown value there is not one bad
     # node - xray refuses the entire confdir over it, so every pool goes down
     # together. `security=false` is the one that actually turned up in a
@@ -1504,8 +1550,6 @@ def _selftest():
     buf, old = io.StringIO(), sys.stderr
     sys.stderr = buf
     try:
-        # ws, not xhttp: xhttp is refused outright now, and this is testing
-        # the path check rather than that refusal.
         kept = build("vless://u@a.com:443?security=tls&type=ws&path=%2Fa%25zz#bad\n"
                      "vless://u@b.com:443?security=tls&type=ws&path=%2Fok#good", "p")["outbounds"]
     finally:
