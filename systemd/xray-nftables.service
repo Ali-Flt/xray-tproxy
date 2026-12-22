@@ -3,10 +3,10 @@ Description=nftables ruleset and policy routing for the xray transparent proxy
 Documentation=man:nft(8) man:ip-rule(8)
 Wants=network-pre.target
 After=network-pre.target xray.service
-# Tied to xray: stopping or restarting xray takes the capture down with it,
-# so there is never a window where packets are tproxy'd at a port that has
-# nothing listening on it.
-PartOf=xray.service
+# Tied to xray: when xray stops, or fails for good, the capture goes with it, so
+# packets are not left tproxy'd at a port that has nothing listening on it.
+# ⚠ Not PartOf: that follows a requested stop or restart, but not a failure.
+BindsTo=xray.service
 Conflicts=shutdown.target
 
 [Service]
@@ -36,9 +36,12 @@ ExecReload=/usr/sbin/nft -f /etc/xray/nftables.conf
 # ⚠ `nft flush ruleset` used to be here. It wipes EVERY table in the system,
 # including whatever firewall you were relying on, and this unit only ever owns
 # one table. Delete that one.
-ExecStop=-/usr/sbin/nft delete table ip xray
-ExecStop=-/usr/sbin/ip rule del fwmark 1 table 100
-ExecStop=-/usr/sbin/ip route del local default dev lo table 100
+#
+# ⚠ ExecStopPost, not ExecStop: systemd skips ExecStop when the stop arrives
+# while the commands above are still running, and the capture would stay loaded.
+ExecStopPost=-/usr/sbin/nft delete table ip xray
+ExecStopPost=-/usr/sbin/ip rule del fwmark 1 table 100
+ExecStopPost=-/usr/sbin/ip route del local default dev lo table 100
 
 [Install]
 WantedBy=multi-user.target

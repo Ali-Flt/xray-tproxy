@@ -96,16 +96,14 @@ fi
 
 systemctl daemon-reload
 
-# Validate before enabling anything. Starting the capture with a config xray
-# will not load is how a transparent proxy takes the whole host offline: the
-# ruleset happily tproxies every packet at a port with nothing behind it.
+# Validate before enabling anything. With a config xray will not load, systemd
+# gives up on it and unloads the capture, and the host runs unproxied.
 if compgen -G "/etc/xray/conf/*.json" >/dev/null; then
   if xray -test -confdir /etc/xray/conf; then
     systemctl enable --now xray.service
-    # Explicitly, and NOT because PartOf carries it: PartOf propagates stop and
-    # restart, never start. Bringing up xray alone leaves the ruleset unloaded,
-    # which fails silently - nothing is captured, everything goes out direct,
-    # and no log says the proxy is not in the path.
+    # Named although xray.service starts it too: a unit file that put() kept
+    # from an older install may not, and then nothing is captured and no log
+    # says so.
     systemctl enable --now xray-nftables.service
     echo
     echo "up. check:  systemctl status xray xray-nftables"

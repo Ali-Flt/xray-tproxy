@@ -136,10 +136,9 @@ fetch_one() {   # <url> <dest>
 }
 
 restart_stack() {
-  # ⚠ Validate BEFORE restarting. The ruleset happily tproxies every packet at
-  # a port with nothing behind it, so bringing the capture up against a config
-  # xray will not load takes the whole host off the network. install.sh guards
-  # the first start the same way; this is the same gate on every later one.
+  # ⚠ Validate BEFORE restarting. Restarting on a config xray will not load
+  # ends the running proxy, and the host then goes out unproxied. install.sh
+  # guards the first start the same way; this is the same gate on every later one.
   if ! xray -test -confdir "$CONFDIR" >/dev/null 2>&1; then
     # Nothing was stopped, so the running service simply carries on with the
     # config it loaded at its last start. That is the safe end state, and the

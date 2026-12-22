@@ -4,13 +4,15 @@
 # in 10 seconds and at RestartSec=5s only two fit that window, so a config that
 # crashes the process on every connection loops for ever. One box logged 122
 # restarts. Five failures in two minutes now stops it, and a stopped xray takes
-# the capture down with it (PartOf), leaving plain unproxied internet rather
-# than a proxy that flaps every five seconds.
+# the capture down with it (BindsTo in xray-nftables.service), leaving plain
+# unproxied internet rather than a proxy that flaps every five seconds.
 StartLimitIntervalSec=120
 StartLimitBurst=5
 Description=Xray Service
 Documentation=https://xtls.github.io/
 After=network.target nss-lookup.target
+# BindsTo only takes the capture down. This loads it again when xray next starts.
+Wants=xray-nftables.service
 
 [Service]
 User=xray
@@ -36,6 +38,10 @@ ExecStart=/usr/bin/xray run -confdir /etc/xray/conf
 LimitNOFILE=65536
 
 Restart=on-failure
+# ⚠ Without this, systemd 257 and newer skip RestartSec, because Wants and
+# BindsTo pull xray up again, and all five starts are gone in a moment. Versions
+# before 254 ignore the setting, and give up sooner on a config xray refuses.
+RestartMode=direct
 RestartSec=5s
 
 [Install]
