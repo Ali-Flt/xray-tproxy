@@ -188,7 +188,7 @@ sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 ```
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
-Run step 4 again, because it keeps the old pool when no subscription answers, and repeat the test.
+Run step 4 again and repeat the test: step 4 now skips the links the new Xray refuses, and it keeps the old pool when no subscription answers.
 An outbound you wrote by hand has to change too: `vnext` and `servers` are gone, and their fields sit directly in `settings`.
 
 Step 2 replaces `/etc/xray/nftables.conf` and the unit files, so save your own edits to them first.
