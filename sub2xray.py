@@ -158,6 +158,13 @@ def b64d(s):
     return base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-8", "replace")
 
 
+class Refusal(ValueError):
+    """Why a link is skipped, in words that are safe to log.
+
+    Any other exception may quote the link, credentials included.
+    """
+
+
 def url_path(path):
     """A path xray can build a request URL from, or a refusal.
 
@@ -176,9 +183,9 @@ def url_path(path):
     if not path.startswith("/"):
         path = "/" + path
     if any(ord(c) < 0x20 or ord(c) == 0x7f for c in path):
-        raise ValueError(f"path {path!r} has a control character")
+        raise Refusal("path has a control character")
     if re.search(r"%(?![0-9A-Fa-f]{2})", path):
-        raise ValueError(f"path {path!r} has an invalid percent-escape")
+        raise Refusal("path has an invalid percent-escape")
     return path
 
 
@@ -199,7 +206,7 @@ def security_type(value, proto):
         return "tls"
     if v in ("tls", "reality"):
         return v
-    raise ValueError(f"{proto} unknown security: {value!r}")
+    raise Refusal(f"{proto} unknown security: {value!r}")
 
 
 def transport_type(value, security, proto):
@@ -212,9 +219,9 @@ def transport_type(value, security, proto):
     if net in ("http", "h2", "splithttp"):
         net = "xhttp"
     if net not in ("tcp", "raw", "ws", "grpc", "xhttp", "httpupgrade", "kcp", "mkcp"):
-        raise ValueError(f"{proto} unknown transport: {value!r}")
+        raise Refusal(f"{proto} unknown transport: {value!r}")
     if security == "reality" and net not in ("tcp", "raw", "grpc", "xhttp"):
-        raise ValueError(f"xray does not carry REALITY over {net}")
+        raise Refusal(f"xray does not carry REALITY over {net}")
     return net
 
 
@@ -235,7 +242,7 @@ def require_tls(host, proto):
     except ValueError:
         ip = None
     if ip is None or not any(ip in net for net in PLAINTEXT_NETS):
-        raise ValueError(f"{proto} without TLS: xray allows it only to a private IP")
+        raise Refusal(f"{proto} without TLS: xray allows it only to a private IP")
 
 
 def stream(net, security, sni, host, path, service, fp, pbk, sid):
@@ -281,7 +288,7 @@ def parse_vless(uri, tag):
         require_tls(u.hostname, "vless")
     # REALITY requires a public key; without it the node is broken
     if security == "reality" and not q.get("pbk"):
-        raise ValueError("reality without public key (pbk)")
+        raise Refusal("reality without public key (pbk)")
     out = {
         "tag": tag,
         "protocol": "vless",
@@ -308,7 +315,7 @@ def parse_trojan(uri, tag):
     at_idx = body.rfind("@")
     if at_idx == -1:
         # No password in this URI - xray will refuse it anyway
-        raise ValueError("trojan without a password (no @ in URI)")
+        raise Refusal("trojan without a password (no @ in URI)")
     password = unquote(body[:at_idx])
     hostport = body[at_idx + 1:].rstrip("/")
     host, _, port = hostport.rpartition(":")
@@ -320,7 +327,7 @@ def parse_trojan(uri, tag):
         require_tls(host, "trojan")
     # REALITY requires a public key; without it the node is broken
     if security == "reality" and not q.get("pbk"):
-        raise ValueError("reality without public key (pbk)")
+        raise Refusal("reality without public key (pbk)")
     out = {
         "tag": tag,
         "protocol": "trojan",
@@ -388,13 +395,15 @@ def parse_ss(uri, tag):
     body = body.split("#", 1)[0]
     body, _, query = body.partition("?")
     if "plugin" in parse_qs(query):
-        raise ValueError("ss plugin= is not supported by xray-core")
+        raise Refusal("ss plugin= is not supported by xray-core")
     if "@" in body:
         userinfo, hostport = body.rsplit("@", 1)
         if ":" not in userinfo:              # SIP002 encodes only the userinfo
             userinfo = b64d(userinfo)
     else:                                    # legacy: the whole body is base64
         userinfo, _, hostport = b64d(body).rpartition("@")
+    if not re.match(r"\s*[\w-]+\s*:", userinfo):
+        raise Refusal("ss link without method:password")
     method, _, password = userinfo.partition(":")
     host, _, port = hostport.rpartition(":")
     method = method.strip().lower()
@@ -403,9 +412,9 @@ def parse_ss(uri, tag):
     if method.startswith("2022-"):
         password = unquote(password)
     if method not in SS_METHODS:
-        raise ValueError(f"ss method {method!r} is not in xray-core")
+        raise Refusal(f"ss method {method!r} is not in xray-core")
     if not host or not port.isdigit():
-        raise ValueError(f"ss address {hostport!r} is not host:port")
+        raise Refusal("ss address is not host:port")
     return {
         "tag": tag,
         "protocol": "shadowsocks",
@@ -441,9 +450,9 @@ def parse_hysteria2(uri, tag):
     u = urlparse(uri)
     host, port = u.hostname, u.port or 443
     if not host:
-        raise ValueError("hysteria2 without a host would panic xray on load")
+        raise Refusal("hysteria2 without a host would panic xray on load")
     if not 0 < port < 65536:
-        raise ValueError(f"hysteria2 port {port} out of range")
+        raise Refusal(f"hysteria2 port {port} out of range")
     q = {k: v[0] for k, v in parse_qs(u.query).items()}
     ss = {
         # xray refuses to load a hysteria outbound on any other network
@@ -463,7 +472,7 @@ def parse_hysteria2(uri, tag):
         ss["finalmask"] = {"udp": [{"type": "salamander", "settings": {
             "password": q.get("obfs-password", "")}}]}
     elif obfs != "none":
-        raise ValueError(f"hysteria2 obfs {obfs!r} is not supported")
+        raise Refusal(f"hysteria2 obfs {obfs!r} is not supported")
     return {
         "tag": tag,
         "protocol": "hysteria",
@@ -486,7 +495,7 @@ def parse(uri, tag):
     if uri.startswith(("hysteria://", "hy://")):
         # Not "unsupported": xray HAS a hysteria outbound, it just refuses
         # anything but version 2 - "version != 2". v1 is dead upstream anyway.
-        raise ValueError("hysteria v1: xray's hysteria outbound only speaks version 2")
+        raise Refusal("hysteria v1: xray's hysteria outbound only speaks version 2")
     return None  # anything else: no such outbound in xray-core
 
 
@@ -635,8 +644,8 @@ def _where(uri):
         pass
     _, at, server = body.split("?", 1)[0].rpartition("@")
     server = server.split("/", 1)[0]
-    # Without an @ there is no telling an address from base64, unless it has a port.
-    if re.fullmatch(r"[\w.:\[\]-]+" if at else r"[\w.-]+:\d+", server):
+    # Only hysteria v1 has no @. In any other link, what is left may be a credential.
+    if (at or scheme in ("hysteria", "hy")) and re.fullmatch(r"[\w.:\[\]-]+", server):
         return server
     return "address unreadable"
 
@@ -659,7 +668,8 @@ def build(raw, pool):
         try:
             ob = parse(line, "")
         except Exception as e:            # one bad node must not kill the batch
-            skipped.setdefault(scheme, []).append(f"{_where(line)} - {e}")
+            why = e if isinstance(e, Refusal) else "malformed link"
+            skipped.setdefault(scheme, []).append(f"{_where(line)} - {why}")
             continue
         if ob:
             # Before --limit, which is applied by the caller: a subscription
@@ -1604,7 +1614,21 @@ def _selftest():
             "v.com:443 - vmess unknown transport: 'quic'",
         "ss://" + b64("none:pw/@s.com:8388") + "#old":
             "s.com:8388 - ss method 'none' is not in xray-core",
-        "vless://uid@h.com:99999?security=tls": "h.com:99999 - Port out of range 0-65535",
+        "ss://" + b64("pw") + "@s.com:8388": "s.com:8388 - ss link without method:password",
+        "ss://" + b64("\x01p:w") + "@s.com:8388": "s.com:8388 - ss link without method:password",
+        "ss://" + b64("aes-256-gcm:12345"): "address unreadable - ss link without method:password",
+        "vless://uid@h.com:99999?security=tls": "h.com:99999 - malformed link",
+        "vless://uid\uff1ax@h.com:443?security=tls": "h.com:443 - malformed link",
+        "vless://uid:443?security=none":
+            "address unreadable - vless without TLS: xray allows it only to a private IP",
+        "vless://uid@p.com:443?security=tls&type=ws&path=/pw%25zz":
+            "p.com:443 - path has an invalid percent-escape",
+        "vless://uid@p.com:443?security=tls&type=ws&path=/pw%07":
+            "p.com:443 - path has a control character",
+        "hysteria2://user:pw/x@h.com:443": "h.com:443 - malformed link",
+        "hysteria2://user:pw": "address unreadable - malformed link",
+        "hysteria://h.com:443?auth=pw":
+            "h.com:443 - hysteria v1: xray's hysteria outbound only speaks version 2",
         "trojan://pw@[2001:db8::1]:80?security=none&path=/@x":
             "[2001:db8::1]:80 - trojan without TLS: xray allows it only to a private IP",
         "ssr://" + b64("r.com:1:pw"): "address unreadable - no ssr outbound exists in xray-core",
