@@ -44,7 +44,7 @@ Every 30 minutes, measured from when the last cycle **finished**:
 3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes and xray is still running
 4. export the survivors to `/var/lib/xray/working.txt`
 
-Nothing is published unless step 3 settles - a list already known to be dead is worse than yesterday's. A cycle that never goes quiet, or whose xray stops running, exits non-zero and leaves the file alone.
+Nothing is published unless step 3 settles - a list already known to be dead is worse than yesterday's. A cycle that never goes quiet, or ends with xray not running, exits non-zero and leaves the file alone.
 
 ```sh
 journalctl -fu xray-refresh

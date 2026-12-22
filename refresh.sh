@@ -144,7 +144,7 @@ restart_stack() {
     # Nothing was stopped, so the running service simply carries on with the
     # config it loaded at its last start. That is the safe end state, and the
     # reason this script no longer stops anything.
-    say "xray -test FAILED against $CONFDIR - not restarting; the running service"
+    say "xray -test FAILED against $CONFDIR - not restarting; a running service"
     say "  keeps the config it already loaded. Nothing published."
     # Not printed here: xray's error can quote a user id or a key.
     say "  To see why: xray -test -confdir $CONFDIR"
@@ -159,7 +159,7 @@ restart_stack() {
     return 1
   fi
   # On its own, because a capture that fails to load says nothing about the pool.
-  systemctl start xray-nftables.service
+  systemctl start xray-nftables.service || true
   RESTARTED_AT=$(date +%s)
 }
 
@@ -494,9 +494,10 @@ ok "a cycle that cannot settle leaves the last good list in place"
 # A stopped xray logs no failures, and that silence must not pass for a healthy
 # pool: neither when systemd refuses the start, nor when xray dies after it.
 stub journalctl </dev/null
-for dead in 'restart|xray did not start again' 'is-active|xray is not running'; do
+for dead in 'restart xray.service|xray did not start again' \
+            'is-active -q xray.service|xray is not running'; do
 stub systemctl <<EOF
-[[ "\$1" != ${dead%|*} ]]
+[[ "\$*" != "${dead%|*}" ]]
 EOF
 out=$(run 2>&1) && die "a cycle without a running xray exited 0: $out"
 grep -q "${dead#*|}" <<<"$out" || die "it did not say '${dead#*|}': $out"
@@ -504,6 +505,15 @@ cmp -s "$work/out/working.txt" "$work/out/expected" \
   || die "a cycle without a running xray overwrote the published list"
 done
 ok "a cycle whose xray does not run again fails and publishes nothing"
+
+: > "$CALLS"
+stub systemctl <<'EOF'
+echo "systemctl $*" >> "$CALLS"
+[[ "$*" != "start xray-nftables.service" ]]
+EOF
+out=$(run 2>&1) || die "a capture that fails to load stopped the cycle: $out"
+grep -q '^systemctl start xray-nftables.service' "$CALLS" || die "the capture was not started"
+ok "a capture that fails to load does not stop the cycle, because xray still runs"
 
 # A fast xray reports a refused node before `systemctl restart` returns. The old
 # process can log right up to that restart, and its failures must not count.
