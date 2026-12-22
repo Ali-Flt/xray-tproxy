@@ -145,7 +145,8 @@ restart_stack() {
     # reason this script no longer stops anything.
     say "xray -test FAILED against $CONFDIR - not restarting; the running service"
     say "  keeps the config it already loaded. Nothing published."
-    xray -test -confdir "$CONFDIR" >&2 || true
+    # Not printed here: xray's error can quote a user id or a key.
+    say "  To see why: xray -test -confdir $CONFDIR"
     return 1
   fi
   # xray can log its first failures before the restart returns, so the window
@@ -430,20 +431,35 @@ grep -q 'already running' <<<"$out" || die "the lock did not hold: $out"
 wait
 ok "an overlapping run exits without touching the services"
 
+# One link with a value xray refuses must not cost the cycle every other node.
+stub xray <<'EOF'
+[[ "$*" != *stdin:* ]] || ! grep -o '"id": "u2"'
+EOF
+stub journalctl </dev/null
+out=$(run 2>&1) || die "one refused link failed the whole cycle: $out"
+grep -q 'b.example:443 - the installed xray refuses' <<<"$out" || die "the refused link was not named: $out"
+grep -q '"u2"' <<<"$out" && die "xray's own error put a user id in the log: $out"
+grep -q 'settled: 2' <<<"$out" || die "the other links did not survive it: $out"
+grep -q 'b.example' "$work/out/working.txt" && die "the refused link was published"
+ok "a link xray refuses is skipped and named, and the rest is published"
+
 # A config xray will not load must never reach a restart: the ruleset would
 # tproxy every packet at a port with nothing behind it. Nothing was stopped, so
 # the running service simply carries on with what it already loaded.
 cp "$work/out/working.txt" "$work/out/expected"
 stub xray <<'EOF'
-echo "config error" >&2; exit 1
+[[ "$*" != *stdin:* ]] || exit 0
+echo "Failed to start: common/uuid: invalid UUID: 5ec2e700-1111-4bbb-8ccc-9999999" >&2; exit 23
 EOF
 : > "$CALLS"
-out=$(run) && die "a failing xray -test should have failed the cycle"
+out=$(run 2>&1) && die "a failing xray -test should have failed the cycle"
 grep -q 'xray -test FAILED' <<<"$out" || die "the -test failure was not reported: $out"
 grep -q 'keeps the config it already loaded' <<<"$out" || die "it did not say what survives: $out"
 grep -qE 'systemctl (start|restart|stop)' "$CALLS" \
   && die "it touched the services against a config that does not load"
 ok "a bad config leaves the running service alone rather than restarting into it"
+grep -q 5ec2e700 <<<"$out" && die "xray's own error put a user id in the log: $out"
+ok "xray's own error, which can quote a user id, stays out of the log"
 
 # ...and a cycle that does not settle must leave the previous list alone.
 stub xray <<'EOF'
