@@ -81,9 +81,9 @@ journal() { { echo '#!/usr/bin/env bash'; printf 'echo %q\n' "$@"; } > "$work/bi
 reset_pool() {
   cat > "$work/conf/50-pool-de-1.json" <<'EOF'
 {"outbounds":[
- {"tag":"prox-de-1","protocol":"vless","settings":{"vnext":[{"address":"1.1.1.1","port":443,"users":[{"id":"aaa"}]}]}},
- {"tag":"prox-de-2","protocol":"vless","settings":{"vnext":[{"address":"2.2.2.2","port":443,"users":[{"id":"bbb"}]}]}},
- {"tag":"prox-de-3","protocol":"vless","settings":{"vnext":[{"address":"3.3.3.3","port":443,"users":[{"id":"ccc"}]}]}}
+ {"tag":"prox-de-1","protocol":"vless","settings":{"address":"1.1.1.1","port":443,"id":"aaa"}},
+ {"tag":"prox-de-2","protocol":"vless","settings":{"address":"2.2.2.2","port":443,"id":"bbb"}},
+ {"tag":"prox-de-3","protocol":"vless","settings":{"address":"3.3.3.3","port":443,"id":"ccc"}}
 ]}
 EOF
 }
@@ -95,6 +95,7 @@ die() { echo "FAIL - $1" >&2; exit 1; }
 reset_pool; journal "$W"
 out=$("$ALIVE" --prune)
 [[ $(tags) == '["prox-de-1","prox-de-3"]' ]] || die "--prune did not delete the failing node: $(tags)"
+grep -q 'prox-de-2	2.2.2.2' <<<"$out" || die "the failing node showed no address: $out"
 ok "--prune deletes what the journal reported as failing"
 
 grep -q '1 of 3 outbounds failed' <<<"$out" || die "dead count not reported: $out"
@@ -155,10 +156,10 @@ ok "a window with no failures at all says so"
 # prune and before the summary. This is the exact data shape that did it.
 cat > "$work/conf/50-pool-de-1.json" <<'EOF'
 {"outbounds":[
- {"tag":"prox-de-4","settings":{"vnext":[{"address":"1.1.1.1","port":443,"users":[{"id":"a"}]}]}},
- {"tag":"prox-de-40","settings":{"vnext":[{"address":"2.2.2.2","port":443,"users":[{"id":"b"}]}]}},
- {"tag":"prox-de-6","settings":{"vnext":[{"address":"3.3.3.3","port":443,"users":[{"id":"c"}]}]}},
- {"tag":"prox-de-7","settings":{"vnext":[{"address":"4.4.4.4","port":443,"users":[{"id":"d"}]}]}}
+ {"tag":"prox-de-4","settings":{"address":"1.1.1.1","port":443,"id":"a"}},
+ {"tag":"prox-de-40","settings":{"address":"2.2.2.2","port":443,"id":"b"}},
+ {"tag":"prox-de-6","settings":{"address":"3.3.3.3","port":443,"id":"c"}},
+ {"tag":"prox-de-7","settings":{"address":"4.4.4.4","port":443,"id":"d"}}
 ]}
 EOF
 journal "${W//prox-de-2/prox-de-40}" "${W//prox-de-2/prox-de-6}"
@@ -180,8 +181,8 @@ grep -q 'note: 2 failing tag(s) not in' <<<"$out" || die "dropped tags were not 
 grep -q '1 of 3 outbounds failed' <<<"$out" || die "counts did not survive the filter: $out"
 ok "tags no longer in the pool are dropped and counted, not printed as '?'"
 
-# shadowsocks outbounds carry settings.servers[0], not vnext[0]. addr() reads
-# both, but T6 asked for this confirmed rather than assumed.
+# A pool file from before an update nests the server: shadowsocks under
+# servers[0], vless under vnext[0].
 cat > "$work/conf/50-pool-de-1.json" <<'EOF'
 {"outbounds":[
  {"tag":"prox-de-1","protocol":"shadowsocks","settings":{"servers":[{"address":"ss.example","port":8388,"method":"aes-256-gcm","password":"p"}]}},
@@ -191,6 +192,7 @@ EOF
 journal "${W//prox-de-2/prox-de-1}"
 out=$("$ALIVE" --prune)
 grep -q 'prox-de-1	ss.example' <<<"$out" || die "an ss node showed no address: $out"
+grep -q 'prox-de-2	2.2.2.2' <<<"$out" || die "a nested vless node showed no address: $out"
 [[ $(tags) == '["prox-de-2"]' ]] || die "an ss node could not be pruned: $(tags)"
 ok "a shadowsocks outbound is reported with its address and can be pruned"
 
@@ -325,7 +327,7 @@ n_failed=$(grep -c . <<<"$failed" || true)
 # disagree, and join then prints a PARTIAL list and exits 1. Under pipefail that
 # killed the script mid-report: no DEAD section, no prune, no summary, exit 1,
 # and the `2>/dev/null` that used to be here hid the reason. awk needs no order.
-addr() { jq -r '.outbounds[]? | "\(.tag)\t\(.settings.vnext[0].address // .settings.servers[0].address // "?")"' \
+addr() { jq -r '.outbounds[]? | "\(.tag)\t\(.settings.address // .settings.vnext[0].address // .settings.servers[0].address // "?")"' \
          "${POOLS[@]}" 2>/dev/null; }
 show() { [[ -n "$1" ]] || return 0
   echo "$2"

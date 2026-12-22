@@ -117,7 +117,7 @@ That leaves port 22 alone. In `selective` mode it still goes direct, because ssh
 
 **The socks/http port is `auth: noauth` on `0.0.0.0`.** An open proxy to anything that can route here. Firewall it, or narrow it with `--proxy-listen`.
 
-**`geosite:`/`geoip:` rules need the `.dat` files**, and a missing or misspelled one is a hard startup failure. `xray.service` sets `XRAY_LOCATION_ASSET=/usr/share/xray`; Debian and the official installer use `/usr/local/share/xray`. The files bundled with the 26.11.9 release hold fewer lists than before: most country codes are gone from `geoip.dat`, and `geosite:category-ads-all` is much shorter, so fewer ads are blocked. Every list this project writes itself is still there; run `xray -test` if you added your own.
+**`geosite:`/`geoip:` rules need the `.dat` files**, and a missing or misspelled one is a hard startup failure. `xray.service` sets `XRAY_LOCATION_ASSET=/usr/share/xray`; Debian and the official installer use `/usr/local/share/xray`. The files bundled with current Xray releases hold fewer lists than before: most country codes are gone from `geoip.dat`, and `geosite:category-ads-all` is much shorter, so fewer ads are blocked. Every list this project writes itself is still there; run `xray -test` if you added your own.
 
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
@@ -135,7 +135,7 @@ Nodes are compared with their `#tag` stripped, because tags are positional: one 
 
 ## Xray-core versions
 
-The generated config is checked against Xray-core **26.11.9**, and it also loads on **26.3.27**.
+The generated config is checked against Xray-core **26.12.22**, and it also loads on **26.11.9** and **26.3.27**.
 To check the Xray you have:
 
 ```sh
@@ -154,25 +154,32 @@ They are skipped on an older Xray too, although it still carries some of them.
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.
 
+Xray 26.12.22 warns that `finalRules` and the `blackhole` outbound will be removed.
+Both are kept on purpose: older Xray ignores their replacement and would let blocked traffic out.
+
 ### Updating an existing installation
 
-Keep this order.
-After each step the config on disk still starts with the Xray that is installed, so a reboot in between is safe.
+Keep this order: Xray 26.12.22 refuses the pool files an older checkout wrote.
+Until step 4 the config on disk still starts with the Xray that is installed, so a reboot in between is safe.
 
 ```sh
 git pull                                    # 1. this checkout
 export XRAY_CONFDIR=/etc/xray/conf
 sudo -E ./sub2xray.py init --force          # 2. with the options you used the first time
-sudo /usr/local/bin/xray-refresh            # 3. rebuilds the pool without the links above; takes minutes
+sudo /usr/local/bin/xray-refresh            # 3. rebuilds the pool; takes minutes
                                             # 4. now upgrade Xray itself, then:
-sudo systemctl restart xray
+sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 ```
+
+If the test fails, do not restart or reboot: the old Xray keeps running until then.
+Run step 3 again, because it keeps the old pool when no subscription answers, and repeat the test.
+An outbound you wrote by hand has to change too: `vnext` and `servers` are gone, and their fields sit directly in `settings`.
 
 `init --force` rewrites the two scaffold files and leaves your pools and `domains.txt` alone.
 If you edited `10-routing.json` by hand, check the diff first - rule order is load-bearing there.
 Step 3 drops a pool you added by hand, as every refresh does; run its `pool` command again before step 4.
 
-If Xray was upgraded first, it can refuse to start on the old pool files.
+If Xray was upgraded first, it refuses to start on the old pool files.
 The capture stays loaded with nothing behind it, so this host and the LAN are offline.
 Unload it to get plain internet back, then do steps 1 to 3, which start both services again:
 

@@ -285,11 +285,10 @@ def parse_vless(uri, tag):
     out = {
         "tag": tag,
         "protocol": "vless",
-        "settings": {"vnext": [{
+        "settings": {
             "address": u.hostname, "port": u.port or 443,
-            "users": [{"id": u.username, "encryption": encryption,
-                       "flow": q.get("flow", "")}],
-        }]},
+            "id": u.username, "encryption": encryption, "flow": q.get("flow", ""),
+        },
         "streamSettings": stream(
             net, security, sni,
             q.get("host", ""), q.get("path", "/"),
@@ -325,10 +324,10 @@ def parse_trojan(uri, tag):
     out = {
         "tag": tag,
         "protocol": "trojan",
-        "settings": {"servers": [{
+        "settings": {
             "address": host, "port": int(port) if port else 443,
             "password": password,
-        }]},
+        },
         "streamSettings": stream(
             net, security, sni,
             q.get("host", ""), q.get("path", "/"),
@@ -349,11 +348,11 @@ def parse_vmess(uri, tag):
     out = {
         "tag": tag,
         "protocol": "vmess",
-        "settings": {"vnext": [{
+        "settings": {
             "address": c["add"], "port": int(c["port"]),
-            "users": [{"id": c["id"], "alterId": int(c.get("aid", 0)),
-                       "security": c.get("scy", "auto")}],
-        }]},
+            "id": c["id"], "alterId": int(c.get("aid", 0)),
+            "security": c.get("scy", "auto"),
+        },
         "streamSettings": stream(
             net, security, sni, c.get("host", ""), c.get("path", "/"),
             c.get("path", "") if net == "grpc" else "", c.get("fp", ""), "", ""),
@@ -410,10 +409,10 @@ def parse_ss(uri, tag):
     return {
         "tag": tag,
         "protocol": "shadowsocks",
-        "settings": {"servers": [{
+        "settings": {
             "address": host.strip("[]"),     # IPv6 arrives bracketed; xray wants it bare
             "port": int(port), "method": method, "password": password,
-        }]},
+        },
         # sockopt ONLY. Plain shadowsocks is raw TCP: network and security are
         # left unset so xray keeps its defaults (raw/none) - naming a security
         # here would make it negotiate TLS and every ss node would fail. But the
@@ -530,6 +529,17 @@ def _stream_query(ss):
     return q
 
 
+def server_settings(ob):
+    """An outbound's server and credentials, as parse() writes them.
+
+    A pool file from before an update nests them in "vnext" or "servers",
+    which current xray refuses.
+    """
+    st = ob.get("settings", {})
+    server = (st.get("vnext") or st.get("servers") or [st])[0]
+    return {**server, **server.get("users", [{}])[0]}
+
+
 def to_uri(ob):
     """The inverse of parse(): one outbound back to the URI it came from.
 
@@ -549,38 +559,33 @@ def to_uri(ob):
     so that a hand-added file in the confdir cannot break an export.
     """
     proto, tag = ob.get("protocol"), ob.get("tag", "")
-    st, ss = ob.get("settings", {}), ob.get("streamSettings", {})
+    st, ss = server_settings(ob), ob.get("streamSettings", {})
     frag = "#" + quote(tag, safe="") if tag else ""
     if proto == "vless":
-        v = st["vnext"][0]
-        user = v["users"][0]
         q = _stream_query(ss)
         # vless defaults to security=none, so it is omitted when it is that
         if ss.get("security", "none") != "none":
             q["security"] = ss["security"]
-        if user.get("encryption", "none") != "none":
-            q["encryption"] = user["encryption"]
-        if user.get("flow"):
-            q["flow"] = user["flow"]
-        return (f"vless://{quote(user['id'], safe='')}@"
-                f"{_hostport(v['address'], v['port'])}?{urlencode(q)}{frag}")
+        if st.get("encryption", "none") != "none":
+            q["encryption"] = st["encryption"]
+        if st.get("flow"):
+            q["flow"] = st["flow"]
+        return (f"vless://{quote(st['id'], safe='')}@"
+                f"{_hostport(st['address'], st['port'])}?{urlencode(q)}{frag}")
     if proto == "trojan":
-        srv = st["servers"][0]
         q = _stream_query(ss)
         # ...trojan defaults to tls, so security is always explicit here: an
         # omitted one would be read back as tls whatever it actually is.
         q["security"] = ss.get("security", "tls")
-        return (f"trojan://{quote(srv['password'], safe='')}@"
-                f"{_hostport(srv['address'], srv['port'])}?{urlencode(q)}{frag}")
+        return (f"trojan://{quote(st['password'], safe='')}@"
+                f"{_hostport(st['address'], st['port'])}?{urlencode(q)}{frag}")
     if proto == "vmess":
-        v = st["vnext"][0]
-        user = v["users"][0]
         net = ss.get("network", "tcp")
         q = _stream_query(ss)
         conf = {
-            "v": "2", "ps": tag, "add": v["address"], "port": str(v["port"]),
-            "id": user["id"], "aid": str(user.get("alterId", 0)),
-            "scy": user.get("security", "auto"), "net": net,
+            "v": "2", "ps": tag, "add": st["address"], "port": str(st["port"]),
+            "id": st["id"], "aid": str(st.get("alterId", 0)),
+            "scy": st.get("security", "auto"), "net": net,
             "host": q.get("host", ""),
             # grpc has no path: parse_vmess reads the service name out of it
             "path": (ss.get("grpcSettings", {}).get("serviceName", "")
@@ -591,8 +596,7 @@ def to_uri(ob):
         return "vmess://" + base64.b64encode(
             json.dumps(conf).encode()).decode()
     if proto == "shadowsocks":
-        srv = st["servers"][0]
-        method, password = srv["method"], srv["password"]
+        method, password = st["method"], st["password"]
         if method.startswith("2022-"):
             # 2022 keys are base64 already and the spec keeps them in the
             # clear; base64ing the pair again is the shape clients get wrong.
@@ -600,7 +604,7 @@ def to_uri(ob):
         else:
             userinfo = base64.urlsafe_b64encode(
                 f"{method}:{password}".encode()).decode().rstrip("=")
-        return f"ss://{userinfo}@{_hostport(srv['address'], srv['port'])}{frag}"
+        return f"ss://{userinfo}@{_hostport(st['address'], st['port'])}{frag}"
     if proto == "hysteria":
         # Pool files written by an older version hold the password in settings.
         auth = ss.get("hysteriaSettings", {}).get("auth") or st.get("password", "")
@@ -719,17 +723,12 @@ def node_id(ob):
     Tags cannot be used for this - they are positional, so one node appearing or
     disappearing upstream renumbers everything after it.
     """
-    st = ob["settings"]
-    if "vnext" in st:                     # vless, vmess
-        v = st["vnext"][0]
-        secret = v["users"][0].get("id", "")
-    elif "servers" in st:                 # trojan, shadowsocks
-        v = st["servers"][0]
-        secret = v.get("password", "")
-    else:                                 # hysteria: settings are flat
-        v = st
+    st = server_settings(ob)
+    if ob["protocol"] == "hysteria":
         secret = ob["streamSettings"]["hysteriaSettings"]["auth"]
-    return f"{v['address']}:{v['port']}:{secret}"
+    else:
+        secret = st.get("id") or st.get("password", "")
+    return f"{st['address']}:{st['port']}:{secret}"
 
 
 def config_id(ob):
@@ -947,6 +946,8 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
             #
             # The final rule keeps the LAN reachable for wireguard and vless
             # peers: without one, xray blocks private addresses for them here.
+            # Newer xray deprecates finalRules and blackhole for `firewall`,
+            # which older xray ignores and would then let blocked traffic out.
             {"tag": "direct", "protocol": "freedom",
              "settings": {"finalRules": [{"action": "allow"}]},
              "streamSettings": {"sockopt": {**SOCKOPT, "domainStrategy": "UseIPv4"}}},
@@ -1207,8 +1208,8 @@ def write_scaffold(outdir, probe_interval, mode, domains, inbound, force,
 
 def _selftest():
     v = parse("vless://uid@ex.com:443?type=ws&security=tls&sni=h.com&host=h.com&path=%2Fp&fp=chrome#n", "prox-1")
-    assert v["settings"]["vnext"][0]["address"] == "ex.com"
-    assert v["settings"]["vnext"][0]["users"][0]["id"] == "uid"
+    assert v["settings"]["address"] == "ex.com"
+    assert v["settings"]["id"] == "uid"
     assert v["streamSettings"]["wsSettings"]["path"] == "/p"
     assert v["streamSettings"]["wsSettings"]["host"] == "h.com"
     assert "headers" not in v["streamSettings"]["wsSettings"], \
@@ -1224,26 +1225,26 @@ def _selftest():
     assert v["streamSettings"]["tlsSettings"]["serverName"] == "h.com"
     raw = "eyJhZGQiOiJleC5jb20iLCJwb3J0IjoiNDQzIiwiaWQiOiJ1aWQiLCJhaWQiOiIwIiwibmV0Ijoid3MiLCJob3N0IjoiaC5jb20iLCJwYXRoIjoiLyIsInRscyI6InRscyJ9"
     m = parse("vmess://" + raw, "prox-2")
-    assert m["settings"]["vnext"][0]["address"] == "ex.com"
+    assert m["settings"]["address"] == "ex.com"
     assert m["streamSettings"]["security"] == "tls"
     # a #fragment is not part of the base64 payload; it used to break the decode
     assert parse("vmess://" + raw + "#Frankfurt", "prox-2") == m
     t = parse("trojan://p%40ss@ex.com:443?type=ws&security=tls&sni=h.com&path=%2Fp#n", "prox-3")
     assert t["protocol"] == "trojan"
-    assert t["settings"]["servers"][0]["password"] == "p@ss"
-    assert t["settings"]["servers"][0]["address"] == "ex.com"
+    assert t["settings"]["password"] == "p@ss"
+    assert t["settings"]["address"] == "ex.com"
     assert t["streamSettings"]["wsSettings"]["path"] == "/p"
     # Trojan with + and / in password (confuses urlparse's / handling)
     t2 = parse("trojan://ZcV1AKzS1KPuLXOvW3RXr+HFldso5hZoaMpZ/qbeEW4=@130.185.122.106:2053?security=tls&fp=chrome#DE",
                "prox-t2")
     assert t2["protocol"] == "trojan"
-    assert t2["settings"]["servers"][0]["password"] == "ZcV1AKzS1KPuLXOvW3RXr+HFldso5hZoaMpZ/qbeEW4="
-    assert t2["settings"]["servers"][0]["address"] == "130.185.122.106"
-    assert t2["settings"]["servers"][0]["port"] == 2053
+    assert t2["settings"]["password"] == "ZcV1AKzS1KPuLXOvW3RXr+HFldso5hZoaMpZ/qbeEW4="
+    assert t2["settings"]["address"] == "130.185.122.106"
+    assert t2["settings"]["port"] == 2053
     # @ in password (userinfo before last @)
     t3 = parse("trojan://!str18844@zxcvbn@os-tr-2.cats22.net:443#JP", "prox-t3")
-    assert t3["settings"]["servers"][0]["password"] == "!str18844@zxcvbn"
-    assert t3["settings"]["servers"][0]["address"] == "os-tr-2.cats22.net"
+    assert t3["settings"]["password"] == "!str18844@zxcvbn"
+    assert t3["settings"]["address"] == "os-tr-2.cats22.net"
     # Legacy XTLS removed in Xray 5.x: security=xtls -> security=tls
     t4 = parse("trojan://pw@host.com:443?flow=xtls-rprx-direct&security=xtls#test", "prox-t4")
     assert t4["streamSettings"]["security"] == "tls"
@@ -1274,14 +1275,14 @@ def _selftest():
               "ss://" + base64.b64encode(b"aes-256-gcm:sspw@s.com:8388").decode() + "#n"):
         o = parse(u, "prox-s")
         assert o["protocol"] == "shadowsocks", u
-        srv = o["settings"]["servers"][0]
+        srv = o["settings"]
         assert (srv["address"], srv["port"], srv["password"]) == ("s.com", 8388, "sspw"), u
         # sockopt and NOTHING else. Naming a security here would make xray
         # negotiate TLS and every ss node would fail - but omitting the block
         # altogether is what left ss dials unmarked and looping through tproxy.
         assert o["streamSettings"] == {"sockopt": {"mark": FWMARK}}, u
         assert "security" not in o["streamSettings"], u
-    assert parse(sip, "t")["settings"]["servers"][0]["method"] == "aes-256-gcm"
+    assert parse(sip, "t")["settings"]["method"] == "aes-256-gcm"
     # 2022 ciphers with 4 base64 keys - colons separate the keys in both the
     # URI and the JSON; Xray's client splits on ':' to get the per-user keys.
     k1 = base64.b64encode(b"\x00" * 32).decode()   # 44 chars
@@ -1291,19 +1292,19 @@ def _selftest():
     uri_2022 = f"ss://2022-blake3-aes-256-gcm:{k1}:{k2}:{k3}:{k4}@x.com:443#four"
     o2 = parse(uri_2022, "prox-2k")
     assert o2["protocol"] == "shadowsocks"
-    assert o2["settings"]["servers"][0]["password"] == f"{k1}:{k2}:{k3}:{k4}"
+    assert o2["settings"]["password"] == f"{k1}:{k2}:{k3}:{k4}"
     # URL-encoded 2022 key: %3D -> =, %2F -> /, %2B -> +
     ek1 = base64.b64encode(b"\x00\xff\x00\xff" * 8).decode()  # contains + and /
     u1 = ek1.replace("+", "%2B").replace("/", "%2F").replace("=", "%3D")
     uri_2022e = f"ss://2022-blake3-chacha20-poly1305:{u1}@x.com:443#enc"
     o3 = parse(uri_2022e, "prox-enc")
     assert o3["protocol"] == "shadowsocks"
-    pwd = o3["settings"]["servers"][0]["password"]
+    pwd = o3["settings"]["password"]
     assert pwd == ek1, f"expected {ek1!r}, got {pwd!r}"
     # node_id must key on ss the same way it keys on vless, or nothing downstream
-    # can identify one - it reads servers[0] rather than vnext[0]
+    # can identify one
     assert node_id(parse(sip, "t")) == "s.com:8388:sspw"
-    # ...and on hysteria, whose settings are flat rather than a servers[] list
+    # ...and on hysteria, whose password sits in the transport
     assert node_id(parse("hysteria2://hpw@h.example:8443", "t")) == "h.example:8443:hpw"
 
     # refused, loudly, rather than handed to xray to fail on later
@@ -1337,7 +1338,30 @@ def _selftest():
         assert False, "an obfuscation this cannot configure should be refused"
     except ValueError as e:
         assert "obfs" in str(e), e
-    # a pool file written before the password moved still exports it
+    # Current xray refuses the nested "vnext" and "servers", so a node is written
+    # flat. A pool file from before that still exports the same node.
+    tls_tcp = {"network": "tcp", "security": "tls", "tlsSettings": {"serverName": "a.com"}}
+    for proto, ss, nested, flat in (
+        ("vless", tls_tcp,
+         {"vnext": [{"address": "a.com", "port": 443,
+                     "users": [{"id": "u", "encryption": "none", "flow": "xtls-rprx-vision"}]}]},
+         {"address": "a.com", "port": 443, "id": "u", "encryption": "none",
+          "flow": "xtls-rprx-vision"}),
+        ("vmess", tls_tcp,
+         {"vnext": [{"address": "a.com", "port": 443,
+                     "users": [{"id": "u", "alterId": 0, "security": "auto"}]}]},
+         {"address": "a.com", "port": 443, "id": "u", "alterId": 0, "security": "auto"}),
+        ("trojan", tls_tcp,
+         {"servers": [{"address": "a.com", "port": 443, "password": "p"}]},
+         {"address": "a.com", "port": 443, "password": "p"}),
+        ("shadowsocks", {},
+         {"servers": [{"address": "a.com", "port": 443, "method": "aes-256-gcm", "password": "p"}]},
+         {"address": "a.com", "port": 443, "method": "aes-256-gcm", "password": "p"}),
+    ):
+        old = {"tag": "t", "protocol": proto, "settings": nested, "streamSettings": ss}
+        assert parse(to_uri(old), "t")["settings"] == flat, (proto, to_uri(old))
+        assert to_uri({**old, "settings": flat}) == to_uri(old), proto
+    # ...and so does one from before the hysteria2 password moved
     assert "hysteria2://old%40pw@h.example:443" in to_uri(
         {"tag": "t", "protocol": "hysteria", "streamSettings": {"network": "hysteria"},
          "settings": {"version": 2, "address": "h.example", "port": 443, "password": "old@pw"}})
@@ -1437,7 +1461,7 @@ def _selftest():
                      "vless://u@b.com:443?security=tls&type=ws&path=%2Fok#good", "p")["outbounds"]
     finally:
         sys.stderr = old
-    assert [o["settings"]["vnext"][0]["address"] for o in kept] == ["b.com"], kept
+    assert [o["settings"]["address"] for o in kept] == ["b.com"], kept
     assert "percent-escape" in buf.getvalue(), buf.getvalue()
 
     # ⚠ parse_qs ALREADY decodes. A second unquote decoded again, turning
@@ -1869,6 +1893,7 @@ def _selftest_xray(xray):
             links += [f"{scheme}@a.com:443?security={security}&pbk={key}&type={net}&path=%2Fp"
                       for net in nets]
         links.append(f"{scheme}@10.0.0.1:443?security=none")
+    links.append(f"vless://{uid}@a.com:443?encryption=mlkem768x25519plus.native.0rtt.{key}")
     for net in ("tcp", "ws", "grpc", "xhttp", "httpupgrade", "kcp"):
         links += ["vmess://" + base64.b64encode(json.dumps(
             {"add": "a.com", "port": 443, "id": uid, "net": net, "tls": tls}).encode()).decode()
@@ -1896,8 +1921,12 @@ def _selftest_xray(xray):
             r = subprocess.run([xray, "-test", "-confdir", d], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert r.returncode == 0, r.stdout[-2000:]
-        # xray's wording for a setting it is about to drop
-        assert "will be removed" not in r.stdout, r.stdout[-2000:]
+        # Kept on purpose: older xray ignores the "firewall" that replaces both.
+        kept = ("This feature finalRules is deprecated",
+                'This feature "blackhole" outbound is deprecated')
+        dropped = [line for line in r.stdout.splitlines()
+                   if "will be removed" in line and not any(k in line for k in kept)]
+        assert not dropped, dropped
     print(f"selftest ok: {len(outbounds)} outbounds loaded by {r.stdout.splitlines()[0]}")
 
 
