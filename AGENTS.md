@@ -1,0 +1,76 @@
+# AGENTS.md
+
+This file is for coding agents working in this repository. `CLAUDE.md` is a symlink to it.
+
+## What the project is
+
+xray-tproxy is a transparent proxy for a Linux host or a LAN.
+nftables captures traffic and hands it to one xray process.
+xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
+A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
+A Docker container posts the published list to Telegram when it changes.
+
+The README is the user-facing guide. Read it before changing anything.
+
+## How the parts fit
+
+| part | role |
+|---|---|
+| `install.sh`, `uninstall.sh` | put the systemd units, the nftables ruleset and the policy route in place, and take them out again. Both run as root. |
+| `nftables.conf` | the capture ruleset. Owns one table, `ip xray`. |
+| `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
+| `systemd/xray-nftables.service` | loads the ruleset and the policy route. It is `PartOf=xray.service`, so it follows stop and restart but not start. |
+| `systemd/xray-refresh.{service,timer}` | runs `refresh.sh` every 30 minutes, measured from the end of the last cycle. |
+| `sub2xray.py` | builds the xray confdir from subscriptions (`init`, `pool`, `export`). |
+| `refresh.sh` | one refresh cycle: fetch, restart, prune until quiet, publish. |
+| `alive.sh` | reads the xray journal to find dead nodes, and prunes them with `--prune`. |
+| `wg-peer.sh` | manages a WireGuard inbound and its peers in the confdir. |
+| `telegram/` | a Telethon bot in a container that posts new nodes to a Telegram chat. |
+
+Runtime state lives outside the checkout: `/etc/xray/` for config and subscriptions, `/var/lib/xray/` for the published list.
+Nothing in the checkout is a secret, but the files these scripts write there are.
+
+## Invariants that are easy to break
+
+- Logging stays on stdout. Pointing xray's log at a file makes `alive.sh` report a pool where nothing ever fails.
+- `xray-nftables` must start with `xray`. Starting xray alone leaves traffic uncaptured without any error.
+- The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
+- The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently.
+- `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
+- The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
+- The socks/http inbound defaults to `0.0.0.0` with no auth.
+- Probe cost grows with the whole pool, not per subscription.
+
+## Safe checks
+
+Never run `install.sh`, `uninstall.sh`, `refresh.sh`, `alive.sh`, `wg-peer.sh` or `nftables.conf` against a real host.
+Those scripts change routing, firewall rules, systemd units, and files in `/etc/xray`.
+A mistake can cut off the machine's own network connections.
+Do not start `xray`, `xray-nftables`, or the Telegram container on a machine that carries real traffic.
+
+Checks that touch nothing outside the working copy:
+
+```sh
+bash -n install.sh uninstall.sh refresh.sh alive.sh wg-peer.sh   # syntax
+python3 -m py_compile sub2xray.py telegram/bot.py                # syntax
+./refresh.sh selftest      # stubs systemctl, curl, journalctl and xray
+./alive.sh selftest        # stubs journalctl
+./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
+python3 sub2xray.py selftest
+python3 telegram/bot.py selftest
+docker compose -f telegram/docker-compose.yml config -q
+```
+
+`wg-peer.sh selftest` needs `wg`, `jq` and `qrencode`.
+`nftables.conf` can be syntax-checked with `unshare -rn nft -c -f` on a copy, after replacing `$XRAY_USER` with a user that exists, because `meta skuid` needs a real user at parse time.
+Run any check that needs an edited script in a scratch copy, never in the checkout.
+
+## Editing rules
+
+- Keep the scripts as they are unless the change is what the task asks for. Do not refactor while fixing.
+- Keep each script's `--help` and `selftest` working. The selftests are the cheapest proof a change did not break the capture.
+- Comments in code only where the code cannot say why. Keep them short. Do not use comments as memory.
+- Documentation is in English. The README and this file are the places for explanations. Update them in the same change when behaviour changes.
+- Never put a subscription address, proxy node, WireGuard key, bot token, chat id, Telegram detail or any other private value in the repository. The `*.example` files hold placeholders only.
+- Ignored paths (`conf/`, `subs/`, `subscriptions.txt`, `working.txt`, `telegram/config.ini`, session files) must stay ignored.
+- Commit messages and pull request text follow the existing style on `main`: a conventional type and a short imperative summary.
