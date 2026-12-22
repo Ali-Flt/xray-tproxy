@@ -34,7 +34,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 ## Invariants that are easy to break
 
 - Logging stays on stdout. Pointing xray's log at a file makes `alive.sh` report a pool where nothing ever fails.
-- The capture must never outlive xray, or the host is offline, and must come back with it, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
+- The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
@@ -61,7 +61,7 @@ python3 -m py_compile sub2xray.py telegram/bot.py                # syntax
 python3 sub2xray.py selftest
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q
-systemd/selftest.sh        # needs Docker; runs the two units in containers of its own
+systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in containers, keeps their image
 ```
 
 `wg-peer.sh selftest` needs `wg`, `jq` and `qrencode`.

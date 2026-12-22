@@ -62,7 +62,7 @@ sudo -E ./sub2xray.py pool --name x sub.txt # add a pool by hand
 WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
 ```
 
-Every script has `--help` and a hermetic `selftest` that needs no service and no network.
+Every script has `--help` and a hermetic `selftest` that needs no service and no network. The two services have a test of their own, `systemd/selftest.sh`, which needs Docker.
 
 ## Files
 
@@ -94,7 +94,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 
 ## Gotchas
 
-**When xray cannot run, traffic goes out unproxied.** The ruleset follows xray: `xray-nftables` starts when `xray` starts and stops when it stops. When xray keeps failing to start, systemd gives up on it and the ruleset is unloaded too. This host and the LAN then keep plain internet, but nothing is proxied and nothing says so.
+**When xray cannot run, traffic goes out unproxied.** The ruleset follows xray: `xray-nftables` starts when `xray` starts and stops when it stops. When xray keeps failing to start, systemd gives up on it and the ruleset is unloaded too. This host and the LAN then keep plain internet, but nothing is proxied and nothing says so. Between two tries after a crash the ruleset can stay loaded, and this host is offline until a try works or systemd gives up.
 
 ```sh
 systemctl is-active xray xray-nftables   # both must say active
@@ -106,6 +106,12 @@ ip rule show | grep 'fwmark 0x1'         # the policy route exists
 
 ```sh
 sudo systemctl reset-failed xray && sudo systemctl restart xray
+```
+
+To turn the proxy off and keep it off, name all three, because each service starts the other and a refresh starts both:
+
+```sh
+sudo systemctl disable --now xray-refresh.timer xray xray-nftables
 ```
 
 **Logging must stay on stdout.** Point `log.access`/`log.error` at files and journald goes quiet, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.

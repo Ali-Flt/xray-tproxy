@@ -40,7 +40,7 @@ LimitNOFILE=65536
 Restart=on-failure
 # ⚠ Without this, systemd 257 and newer skip RestartSec, because Wants and
 # BindsTo pull xray up again, and all five starts are gone in a moment. Versions
-# before 254 ignore the setting.
+# before 254 ignore the setting, and give up sooner on a config xray refuses.
 RestartMode=direct
 RestartSec=5s
 

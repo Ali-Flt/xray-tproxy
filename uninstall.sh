@@ -59,8 +59,8 @@ teardown() {
                           xray-nftables.service xray.service >/dev/null 2>&1 || true
 
   # ⚠ Not left to xray-nftables' ExecStopPost. That does not run if the unit was
-  # already inactive, already failed, or was stopped by hand earlier - all of
-  # which leave the table and the ip rule loaded with nothing to remove them.
+  # already inactive or was stopped by hand earlier, and either can leave the
+  # table and the ip rule loaded with nothing to remove them.
   say "removing the capture"
   nft delete table ip xray 2>/dev/null || true
   # A loop, not one call: `ip rule del` removes ONE match, and a unit that was

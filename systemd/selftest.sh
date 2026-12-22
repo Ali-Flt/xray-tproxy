@@ -4,9 +4,10 @@
 #
 #   systemd/selftest.sh
 #
-# Needs Docker, and network access the first time, to build a small image.
-# systemd, nft and ip are real and see only their container's own network. xray
-# is a stand-in: a real one needs nodes, and these checks are about the units.
+# Needs Docker 28 or newer, and network access the first time, to build a small
+# image that it keeps. systemd, nft and ip are Debian trixie's own and see only
+# their container's network. xray is a stand-in: a real one needs nodes, and
+# these checks are about the units.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")/.."
 
@@ -100,7 +101,7 @@ loading() {
   expect "inactive, restarts 0, capture " "a stop while the capture is still loading unloads it"
 }
 
-trap 'docker ps -aq --filter "name=^$RUN-" | xargs -r docker rm -f >/dev/null' EXIT
+trap 'wait; docker ps -aq --filter "name=^$RUN-" | xargs -r docker rm -f >/dev/null' EXIT
 pids=() failed=0
 for c in refused crashes ends crash repaired loading; do
   ( trap - EXIT; BOX=$RUN-$c; "$c" ) & pids+=($!)
