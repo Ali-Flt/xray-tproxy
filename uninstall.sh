@@ -12,8 +12,8 @@
 #   default route turns it back into prerouting. Delete the units while those
 #   are still loaded and every marked packet is routed to lo with nothing
 #   listening for it - the host loses its network, nothing logs a reason, and
-#   the ExecStop that would have cleaned up has just been removed along with
-#   its unit. So the teardown runs FIRST, does not rely on ExecStop having
+#   the ExecStopPost that would have cleaned up has just been removed along with
+#   its unit. So the teardown runs FIRST, does not rely on ExecStopPost having
 #   worked, and is verified before a single file is deleted. If anything is
 #   still loaded afterwards this stops with the units intact, because at that
 #   point they are the only remaining way to clean up.
@@ -58,7 +58,7 @@ teardown() {
   systemctl disable --now xray-refresh.timer xray-refresh.service \
                           xray-nftables.service xray.service >/dev/null 2>&1 || true
 
-  # ⚠ Not left to xray-nftables' ExecStop. That does not run if the unit was
+  # ⚠ Not left to xray-nftables' ExecStopPost. That does not run if the unit was
   # already inactive, already failed, or was stopped by hand earlier - all of
   # which leave the table and the ip rule loaded with nothing to remove them.
   say "removing the capture"
@@ -156,7 +156,7 @@ out=$(run) || die "a plain uninstall exited non-zero: $out"
 [[ ! -e "$work/root/usr/local/bin/xray-refresh" ]] || die "the launcher survived"
 ok "units and the launcher are removed"
 
-# ⚠ THE ORDER. Removing the units first would strip the ExecStop that is the
+# ⚠ THE ORDER. Removing the units first would strip the ExecStopPost that is the
 # only other thing able to unload the ruleset, leaving marked packets routed
 # to lo with nothing listening and no way left to undo it.
 (( $(at 'nft delete table') < $(at 'systemctl daemon-reload') )) \
@@ -179,12 +179,12 @@ grep -q 'userdel xray' "$CALLS" || die "--purge left the user"
 ok "--purge deletes the confdir, the published list and the user"
 
 # A teardown that did not take must stop the run WITH THE UNITS INTACT: their
-# ExecStop is then the only remaining way to unload the ruleset.
+# ExecStopPost is then the only remaining way to unload the ruleset.
 seed
 out=$(STILL_LOADED=1 run) && die "a failed teardown should exit non-zero"
 grep -q 'STILL LOADED' <<<"$out" || die "it did not report what is still loaded: $out"
 [[ -e "$work/root/usr/lib/systemd/system/xray-nftables.service" ]] \
-  || die "it removed the unit whose ExecStop is the last way to clean up"
+  || die "it removed the unit whose ExecStopPost is the last way to clean up"
 [[ -e "$work/root/usr/local/bin/xray-refresh" ]] || die "it removed the launcher anyway"
 ok "a teardown that did not take stops with the units left in place"
 

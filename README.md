@@ -31,7 +31,7 @@ docker compose up -d
 
 **Add the bot before starting it.** For a channel that means *Manage channel -> Administrators -> Add admin*, leaving "Post Messages" on: a channel accepts posts only from admins, so a bot that is merely subscribed cannot publish. A group only needs the bot as a member. The id is resolved once at startup and the container exits with the reason if it cannot be.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, keeping your confdir and the published list. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStop` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, keeping your confdir and the published list. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` is a symlink into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -54,7 +54,7 @@ systemctl list-timers xray-refresh
 ## Day to day
 
 ```sh
-sudo systemctl restart xray                 # PartOf restarts the ruleset with it
+sudo systemctl restart xray                 # reloads the ruleset with it
 sudo -E ./alive.sh                          # what is failing, report only
 sudo -E ./alive.sh --prune                  # ...and delete it
 sudo -E ./sub2xray.py export                # the pool, back as URIs, on stdout
@@ -94,12 +94,18 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 
 ## Gotchas
 
-**Both services, and the second will not follow the first.** `xray-nftables` is `PartOf=xray.service`, which propagates stop and restart but **not start**. Starting xray alone leaves the ruleset unloaded and nothing says so: nothing is captured and everything reaches the internet directly. Use `systemctl enable --now xray xray-nftables`.
+**When xray cannot run, traffic goes out unproxied.** The ruleset follows xray: `xray-nftables` starts when `xray` starts and stops when it stops. When xray keeps failing to start, systemd gives up on it and the ruleset is unloaded too. This host and the LAN then keep plain internet, but nothing is proxied and nothing says so.
 
 ```sh
 systemctl is-active xray xray-nftables   # both must say active
 sudo nft list table ip xray | head       # the ruleset is loaded
 ip rule show | grep 'fwmark 0x1'         # the policy route exists
+```
+
+`journalctl -u xray` has the reason it gave up. Fix that, then:
+
+```sh
+sudo systemctl reset-failed xray && sudo systemctl restart xray
 ```
 
 **Logging must stay on stdout.** Point `log.access`/`log.error` at files and journald goes quiet, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.
@@ -160,28 +166,31 @@ Both are kept on purpose: older Xray ignores their replacement and would let blo
 ### Updating an existing installation
 
 Keep this order: Xray 26.12.22 refuses the pool files an older checkout wrote.
-Until step 4 the config on disk still starts with the Xray that is installed, so a reboot in between is safe.
+Until step 5 the config on disk still starts with the Xray that is installed, so a reboot in between is safe.
 
 ```sh
 git pull                                    # 1. this checkout
+sudo ./install.sh --force-units             # 2. the services and the ruleset
 export XRAY_CONFDIR=/etc/xray/conf
-sudo -E ./sub2xray.py init --force          # 2. with the options you used the first time
-sudo /usr/local/bin/xray-refresh            # 3. rebuilds the pool; takes minutes
-                                            # 4. now upgrade Xray itself, then:
+sudo -E ./sub2xray.py init --force          # 3. with the options you used the first time
+sudo /usr/local/bin/xray-refresh            # 4. rebuilds the pool; takes minutes
+                                            # 5. now upgrade Xray itself, then:
 sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 ```
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
-Run step 3 again, because it keeps the old pool when no subscription answers, and repeat the test.
+Run step 4 again, because it keeps the old pool when no subscription answers, and repeat the test.
 An outbound you wrote by hand has to change too: `vnext` and `servers` are gone, and their fields sit directly in `settings`.
 
+Step 2 replaces `/etc/xray/nftables.conf` and the unit files, so save your own edits to them first.
 `init --force` rewrites the two scaffold files and leaves your pools and `domains.txt` alone.
 If you edited `10-routing.json` by hand, check the diff first - rule order is load-bearing there.
-Step 3 drops a pool you added by hand, as every refresh does; run its `pool` command again before step 4.
+Step 4 drops a pool you added by hand, as every refresh does; run its `pool` command again before step 5.
 
-If Xray was upgraded first, it refuses to start on the old pool files.
-The capture stays loaded with nothing behind it, so this host and the LAN are offline.
-Unload it to get plain internet back, then do steps 1 to 3, which start both services again:
+If Xray was upgraded first, it refuses to start on the old pool files, and this host and the LAN go out unproxied.
+An installation that has never run step 2 keeps the capture loaded instead: this host is offline, and so are name lookups through it.
+Either way, run this, then do steps 1 to 4, which start both services again.
+Step 2 stops at the config that Xray refuses; go on with step 3.
 
 ```sh
 sudo systemctl stop xray xray-nftables
