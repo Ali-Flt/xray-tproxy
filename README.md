@@ -143,7 +143,7 @@ XRAY_LOCATION_ASSET=/usr/share/xray python3 sub2xray.py selftest --xray /usr/bin
 ```
 
 Xray refuses the whole config over one node it does not support.
-`pool` therefore skips these links and names each one:
+`pool` therefore skips these links, counts them by protocol and names the first few of each:
 
 - VLESS or Trojan without TLS or REALITY, unless the server is a private IP address or the link uses VLESS encryption
 - Shadowsocks with the method `none` or `plain`

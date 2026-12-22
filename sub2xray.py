@@ -619,14 +619,26 @@ def to_uri(ob):
 
 
 def _where(uri):
-    """host:port for a skip message, without trusting the URI to be parseable."""
+    """The server's address for a skip message, which ends up in the journal.
+
+    Nothing else of the link: the rest holds the credentials.
+    """
+    scheme, _, body = uri.partition("://")
+    body = body.split("#", 1)[0]
     try:
-        u = urlparse(uri)
-        if u.hostname:
-            return f"{u.hostname}:{u.port or '?'}"
-    except ValueError:
+        if scheme == "vmess":
+            c = json.loads(b64d(body))
+            body = f"@{c['add']}:{c['port']}"
+        elif scheme == "ss" and "@" not in body:
+            body = b64d(body)
+    except (ValueError, KeyError, TypeError):
         pass
-    return uri[:48]
+    _, at, server = body.split("?", 1)[0].rpartition("@")
+    server = server.split("/", 1)[0]
+    # Without an @ there is no telling an address from base64, unless it has a port.
+    if re.fullmatch(r"[\w.:\[\]-]+" if at else r"[\w.-]+:\d+", server):
+        return server
+    return "address unreadable"
 
 
 def build(raw, pool):
@@ -1584,6 +1596,27 @@ def _selftest():
     assert n2.count("example:443") == SKIP_NAMES, n2
     assert "f.com:443" in noise, noise          # named, not just counted
     assert "only speaks version 2" in noise, noise
+    # The journal gets the address and the reason, and no other part of a link,
+    # encoded or not: the rest is a credential.
+    def b64(text): return base64.b64encode(text.encode()).decode()
+    hidden = {
+        "vmess://" + b64('{"add": "v.com", "port": 443, "id": "uid", "net": "quic"}'):
+            "v.com:443 - vmess unknown transport: 'quic'",
+        "ss://" + b64("none:pw/@s.com:8388") + "#old":
+            "s.com:8388 - ss method 'none' is not in xray-core",
+        "vless://uid@h.com:99999?security=tls": "h.com:99999 - Port out of range 0-65535",
+        "trojan://pw@[2001:db8::1]:80?security=none&path=/@x":
+            "[2001:db8::1]:80 - trojan without TLS: xray allows it only to a private IP",
+        "ssr://" + b64("r.com:1:pw"): "address unreadable - no ssr outbound exists in xray-core",
+    }
+    buf3, old3 = io.StringIO(), sys.stderr
+    sys.stderr = buf3
+    try:
+        build("\n".join([*hidden, "hy2://hpw@e.com:443"]), "de")
+    finally:
+        sys.stderr = old3
+    named = [w[2:] for w in buf3.getvalue().splitlines() if w.startswith("  ")]
+    assert sorted(named) == sorted(hidden.values()), named
 
     a, b = build(uris, "de"), build(uris, "nl")
     # pool file carries outbounds and nothing else
