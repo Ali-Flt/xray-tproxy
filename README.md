@@ -40,7 +40,7 @@ To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, 
 Every 30 minutes, measured from when the last cycle **finished**:
 
 1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, the previous pool is put back rather than left empty
-2. `xray -test`, then restart `xray` and `xray-nftables`
+2. `xray -test`, then restart `xray` and `xray-nftables`. If the test fails, nothing is restarted or published, and the log names the command that shows why. Xray's own error stays out of the log, because it can quote a user ID or a key
 3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes
 4. export the survivors to `/var/lib/xray/working.txt`
 
@@ -160,8 +160,11 @@ Xray refuses the whole config over one node it does not support.
 - VLESS or Trojan without TLS or REALITY, unless the server is a private IP address or the link uses VLESS encryption
 - Shadowsocks with the method `none` or `plain`
 - the QUIC transport, and REALITY over WebSocket, HTTPUpgrade or mKCP
+- a link with a value the installed Xray refuses, such as a malformed user ID, a key of the wrong length, or an unknown fingerprint or flow
 
-They are skipped on an older Xray too, although it still carries some of them.
+The first three are skipped on an older Xray too, although it still carries some of them.
+For the last one, `pool` runs `xray -test` on the nodes alone, which starts nothing.
+Without `xray` in `PATH` it says so and keeps those links.
 
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.

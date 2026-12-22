@@ -32,6 +32,8 @@ import json
 import os
 import random
 import re
+import shutil
+import subprocess
 import sys
 import uuid
 from urllib.parse import urlparse, parse_qs, unquote, urlencode, quote
@@ -650,16 +652,35 @@ def _where(uri):
     return "address unreadable"
 
 
-def build(raw, pool):
+def refused_by_xray(xray, nodes):
+    """The (link, outbound) pairs xray will not load, found by halving the list.
+
+    Asked, not copied from xray's source: which keys, flows and fingerprints it
+    accepts differs between releases. Its error is thrown away, because it
+    quotes the refused value, and that can be a user id or a key.
+    """
+    conf = json.dumps({"outbounds": [ob for _, ob in nodes]})
+    if subprocess.run([xray, "-test", "-c", "stdin:"], input=conf, text=True,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+        return []
+    if len(nodes) < 2:
+        return nodes
+    half = len(nodes) // 2
+    return refused_by_xray(xray, nodes[:half]) + refused_by_xray(xray, nodes[half:])
+
+
+def build(raw, pool, xray=None):
     """One pool file: outbounds only, all tagged <TAG_PREFIX>-<pool>-<n>.
 
     The pool name is in every tag because -confdir merges files by tag, and a
     tag appearing in two files is *silently overwritten* - no error, one node
     quietly gone. The namespace is what makes pool files independent.
+
+    With the path of an xray binary, the nodes it refuses are skipped too.
     """
     # Input is either base64 of the URI list, or the URIs already.
     text = raw if "://" in raw else b64d(raw)
-    outbounds, skipped, seen, dupes = [], {}, set(), 0
+    nodes, skipped, seen, dupes = [], {}, set(), 0
     for line in text.splitlines():
         line = line.strip()
         if not line:
@@ -680,11 +701,17 @@ def build(raw, pool):
                 dupes += 1
                 continue
             seen.add(ident)
-            ob["tag"] = f"{TAG_PREFIX}-{pool}-{len(outbounds) + 1}"
-            outbounds.append(ob)
+            nodes.append((line, ob))
         else:
             skipped.setdefault(scheme, []).append(
                 f"{_where(line)} - no {scheme} outbound exists in xray-core")
+    refused = refused_by_xray(xray, nodes) if xray else []
+    for line, _ in refused:
+        why = Refusal("the installed xray refuses a value in this link")
+        skipped.setdefault(line.split("://", 1)[0], []).append(f"{_where(line)} - {why}")
+    outbounds = [node[1] for node in nodes if node not in refused]
+    for i, ob in enumerate(outbounds, 1):
+        ob["tag"] = f"{TAG_PREFIX}-{pool}-{i}"
     # Counted AND named. A subscription that quietly halves looks exactly like
     # one full of dead nodes, and the alive-count would then be measured against
     # a pool that lost members without saying so.
@@ -1736,6 +1763,28 @@ def _selftest():
             assert read_vless_id(f"{d2}/00-inbounds.json") not in (None, first)
         assert read_vless_id(f"{d}/nonexistent.json") is None
 
+    # One node xray refuses stops every other one from loading, so it is left out
+    # and named, and the good nodes around it stay.
+    with tempfile.TemporaryDirectory() as d:
+        stub = os.path.join(d, "xray")
+        with open(stub, "w") as f:
+            f.write("#!/bin/sh\n! grep -q refuse-me\n")
+        os.chmod(stub, 0o755)
+        mixed = "\n".join(f"trojan://{'refuse-me' if i in (0, 3, 4, 8) else 'pw'}@h{i}.com:443"
+                          for i in range(9))
+        buf, old = io.StringIO(), sys.stderr
+        sys.stderr = buf
+        try:
+            kept = build(mixed, "x", stub)["outbounds"]
+        finally:
+            sys.stderr = old
+    assert [(o["tag"], o["settings"]["address"]) for o in kept] == [
+        ("prox-x-1", "h1.com"), ("prox-x-2", "h2.com"), ("prox-x-3", "h5.com"),
+        ("prox-x-4", "h6.com"), ("prox-x-5", "h7.com")], kept
+    assert buf.getvalue().splitlines() == ["skipped 4 trojan node(s):"] + [
+        f"  h{i}.com:443 - the installed xray refuses a value in this link"
+        for i in (0, 3, 4, 8)], buf.getvalue()
+
     # node_id outlives retirement: alive.sh keys its archive on identity, and the
     # promote step must dedup on it - a tag in two files is silently overwritten
     nodes = build(uris, "de")["outbounds"]
@@ -1963,10 +2012,21 @@ def _selftest_xray(xray):
     refused = [f"vless://{uid}@a.com:443", "trojan://pw@a.com:443?security=none",
                f"vless://{uid}@a.com:443?security=tls&type=quic",
                f"vless://{uid}@a.com:443?security=reality&pbk={key}&type=ws",
-               "ss://none:pw@a.com:443"]
-    outbounds = build("\n".join(links + refused), "real")["outbounds"]
+               "ss://none:pw@a.com:443",
+               # refused by xray itself, for one bad value each
+               f"vless://{uid[:31]}@a.com:443?security=tls",
+               f"vless://{uid[:-1]}z@a.com:443?security=tls",
+               "vmess://" + base64.b64encode(json.dumps(
+                   {"add": "a.com", "port": 443, "id": 12345}).encode()).decode(),
+               f"vless://{uid}@a.com:443?security=tls&flow=xtls-rprx-direct",
+               f"vless://{uid}@a.com:443?security=tls&encryption=auto",
+               f"vless://{uid}@a.com:443?security=tls&fp=chrome_120",
+               f"vless://{uid}@a.com:443?security=reality&pbk={key[:20]}",
+               f"vless://{uid}@a.com:443?security=reality&pbk={key}&sid=xyz",
+               "ss://2022-blake3-aes-256-gcm:c2hvcnQ%3D@a.com:443",
+               "trojan://@a.com:443", "trojan://pw@a.com:70000"]
+    outbounds = build("\n".join(links + refused), "real", xray)["outbounds"]
     assert len(outbounds) == len(links), (len(outbounds), len(links))
-    import subprocess
     import tempfile
     for mode, strategy in (("selective", "leastPing"), ("full", "leastLoad")):
         with tempfile.TemporaryDirectory() as d:
@@ -2123,7 +2183,11 @@ if __name__ == "__main__":
             sys.exit(f"{args.outdir}/{ROUTING} missing - run: sub2xray.py "
                      f"--outdir {args.outdir} init")
         src = open(args.source).read() if args.source else sys.stdin.read()
-        outbounds = build(src, args.name)["outbounds"]
+        xray = shutil.which("xray")
+        if not xray:
+            print("note: no xray in PATH, so links it would refuse are not "
+                  "skipped", file=sys.stderr)
+        outbounds = build(src, args.name, xray)["outbounds"]
         # Named, not silent. Dropping most of a subscription without a word is
         # the same failure as a subscription that silently halves.
         if 0 < args.limit < len(outbounds):
