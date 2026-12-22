@@ -23,7 +23,8 @@
 # Nothing is published unless step 3 settles. A list we already know is full of
 # dead nodes is worse than yesterday's list, so a cycle that never goes quiet
 # leaves $REFRESH_OUT alone and exits non-zero, where the timer or cron will
-# show it as a failure instead of it passing silently.
+# show it as a failure instead of it passing silently. So does a cycle whose
+# xray does not start again, or has stopped by the time the pool looks quiet.
 #
 #   REFRESH_SUBS=/etc/xray/subscriptions.txt   name and url per line
 #   REFRESH_OUT=/var/lib/xray/working.txt      the published list
@@ -152,7 +153,13 @@ restart_stack() {
   # xray can log its first failures before the restart returns, so the window
   # opens ahead of it. Whole seconds would let in failures of the old process.
   WINDOW="@$(date +%s.%N)"
-  systemctl restart xray.service xray-nftables.service
+  if ! systemctl restart xray.service; then
+    say "xray did not start again. Nothing published."
+    say "  To see why: journalctl -u xray"
+    return 1
+  fi
+  # On its own, because a capture that fails to load says nothing about the pool.
+  systemctl start xray-nftables.service
   RESTARTED_AT=$(date +%s)
 }
 
@@ -249,6 +256,12 @@ settle() {
       restart_stack || return 1
       quiet_since=$RESTARTED_AT
     elif (( now - quiet_since >= QUIET )); then
+      # A stopped xray logs no failures, so check that the quiet means anything.
+      if ! systemctl is-active -q xray.service; then
+        say "xray is not running. Nothing published."
+        say "  To see why: journalctl -u xray"
+        return 1
+      fi
       say "settled: $after node(s), nothing failing for ${QUIET}s"
       return 0
     fi
@@ -477,6 +490,20 @@ grep -q 'nothing published' <<<"$out" || die "it did not say the publish was ski
 cmp -s "$work/out/working.txt" "$work/out/expected" \
   || die "a cycle that did not settle overwrote the published list"
 ok "a cycle that cannot settle leaves the last good list in place"
+
+# A stopped xray logs no failures, and that silence must not pass for a healthy
+# pool: neither when systemd refuses the start, nor when xray dies after it.
+stub journalctl </dev/null
+for dead in 'restart|xray did not start again' 'is-active|xray is not running'; do
+stub systemctl <<EOF
+[[ "\$1" != ${dead%|*} ]]
+EOF
+out=$(run 2>&1) && die "a cycle without a running xray exited 0: $out"
+grep -q "${dead#*|}" <<<"$out" || die "it did not say '${dead#*|}': $out"
+cmp -s "$work/out/working.txt" "$work/out/expected" \
+  || die "a cycle without a running xray overwrote the published list"
+done
+ok "a cycle whose xray does not run again fails and publishes nothing"
 
 # A fast xray reports a refused node before `systemctl restart` returns. The old
 # process can log right up to that restart, and its failures must not count.

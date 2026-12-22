@@ -40,11 +40,11 @@ To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, 
 Every 30 minutes, measured from when the last cycle **finished**:
 
 1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, the previous pool is put back rather than left empty
-2. `xray -test`, then restart `xray` and `xray-nftables`. If the test fails, nothing is restarted or published, and the log names the command that shows why. Xray's own error stays out of the log, because it can quote a user ID or a key
-3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes
+2. `xray -test`, then restart `xray` and `xray-nftables`. If the test fails, nothing is restarted or published, and the log names the command that shows why. Xray's own error stays out of the log, because it can quote a user ID or a key. If xray does not start again, nothing is published either
+3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes and xray is still running
 4. export the survivors to `/var/lib/xray/working.txt`
 
-Nothing is published unless step 3 settles - a list already known to be dead is worse than yesterday's. A cycle that never goes quiet exits non-zero and leaves the file alone.
+Nothing is published unless step 3 settles - a list already known to be dead is worse than yesterday's. A cycle that never goes quiet, or whose xray stops running, exits non-zero and leaves the file alone.
 
 ```sh
 journalctl -fu xray-refresh
@@ -94,7 +94,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 
 ## Gotchas
 
-**When xray cannot run, traffic goes out unproxied.** The ruleset follows xray: `xray-nftables` starts when `xray` starts and stops when it stops. When xray keeps failing to start, systemd gives up on it and the ruleset is unloaded too. This host and the LAN then keep plain internet, but nothing is proxied and nothing says so. Between two tries after a crash the ruleset can stay loaded, and this host is offline until a try works or systemd gives up.
+**When xray cannot run, traffic goes out unproxied.** The ruleset follows xray: `xray-nftables` starts when `xray` starts and stops when it stops. When xray keeps failing to start, systemd gives up on it and the ruleset is unloaded too. This host and the LAN then keep plain internet, but nothing is proxied, and nothing says so until the next refresh, which starts xray again or fails. Between two tries after a crash the ruleset can stay loaded, and this host is offline until a try works or systemd gives up.
 
 ```sh
 systemctl is-active xray xray-nftables   # both must say active
