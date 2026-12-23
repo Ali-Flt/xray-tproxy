@@ -2135,12 +2135,17 @@ def _selftest():
     assert full == want
     assert sum(r.get("balancerTag") == "lb" for r in full["routing"]["rules"]) == 5
     # bug: a name that is not listed was looked up through the proxies first.
-    # Xray asks the servers whose list has the name, then each without skipFallback.
+    # Xray asks the servers whose list has the name, then each without
+    # skipFallback, and none after one with finalQuery.
     def asked(conf, listed):
         servers = conf["dns"]["servers"]
-        first = [s["tag"] for s in servers if listed and "domains" in s]
-        return first + [s["tag"] for s in servers
-                        if s["tag"] not in first and not s.get("skipFallback")]
+        first = [s for s in servers if listed and "domains" in s]
+        tags = []
+        for s in first + [s for s in servers if s not in first and not s.get("skipFallback")]:
+            tags.append(s["tag"])
+            if s.get("finalQuery"):
+                break
+        return tags
     for conf in (sel, full):
         assert asked(conf, listed=False) == ["dns-direct"], conf["dns"]
         assert asked(conf, listed=True) == ["dns-proxied", "dns-direct"], conf["dns"]
@@ -2368,7 +2373,8 @@ def _selftest_switch():
         conf = json.loads(read(d))
         sites = ["geosite:netflix", "domain:new.example"]
         assert sites_rule(conf)["domain"] == sites
-        assert dns_server(conf, "dns-proxied")["domains"] == sites
+        proxied = dns_server(conf, "dns-proxied")
+        assert proxied["domains"] == sites and proxied["skipFallback"], proxied
 
         gone = ["geosite:netflix", "domain:new.example"]
         before = read(d), read(d, DOMAINS)
