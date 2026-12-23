@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites, changes every other setting and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -22,6 +22,7 @@ The README is the user-facing guide. Read it before changing anything.
 | `capture.nft` | the values the ruleset includes. Installed once, then the user's. |
 | `webui/server.py`, `webui/index.html` | the web page. Runs as `xray-ui`, which has no rights. |
 | `webui/helper.py` | the only part of the page that runs as root, once per request. It imports `sub2xray.py` from the checkout for the routing and proxy edits, and runs `alive.sh --failed` for their state. |
+| `webui/settings.py` | part of the helper: every other setting, where it is kept, how it is checked and written. |
 | `systemd/xray-ui*` | the page's service, and the socket that starts the helper. |
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
@@ -42,7 +43,9 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
-- The helper takes only the requests it names, checks every value and never takes a command or a path. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
+- The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
+- A setting ends up in a unit drop-in, `capture.nft` or an env file that root reads, so `settings.py` matches each value in full before writing it.
+- Settings the page saves for a unit go in `zz-xray-ui.conf` drop-ins, never in the unit files, which `install.sh --force-units` replaces.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
 - The page must not start with, stop with or depend on `xray.service`.
 - The page finds the rules it changes by their shape (`switched_rules` and `sites_rule` in `sub2xray.py`). `init` must keep writing that shape.
@@ -74,7 +77,7 @@ python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
 ./alive.sh selftest        # stubs journalctl
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
-python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl and xray
+python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray and docker
 python3 webui/server.py selftest   # a local server with a stubbed helper
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q

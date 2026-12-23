@@ -108,6 +108,46 @@ else
   echo "kept   /etc/xray/subscriptions.txt"
 fi
 
+# WireGuard's keys, where this script, wg-peer.sh and the web page all find
+# them. Keys an earlier run left in a home folder are copied, never moved: the
+# ones whose server key the configuration holds.
+if [[ ! -d /etc/xray/wg-peer ]]; then
+  install -d -m 0700 /etc/xray/wg-peer
+  found=()
+  for d in /root/.local/share/wg-peer /home/*/.local/share/wg-peer; do
+    [[ -f $d/server.key ]] && found+=("$d")
+  done
+  if (( ${#found[@]} )); then
+    used=$(python3 -c 'import json
+print(next(i["settings"]["secretKey"] for i in json.load(open("/etc/xray/conf/05-wireguard.json"))["inbounds"]
+           if i.get("protocol") == "wireguard"))' 2>/dev/null || true)
+    take=
+    for d in "${found[@]}"; do
+      if [[ "$(cat "$d/server.key")" == "$used" || ( -z $used && ${#found[@]} -eq 1 ) ]]; then take=$d; break; fi
+    done
+    if [[ -n $take ]]; then
+      cp -r "$take/." /etc/xray/wg-peer/
+      chmod -R go-rwx /etc/xray/wg-peer
+      echo "copied WireGuard keys from $take to /etc/xray/wg-peer (delete the old folder when you like)"
+      # So that the page adds the next device like the ones before it.
+      if [[ ! -e /etc/xray/wg-peer.env ]]; then
+        peer=$(ls "$take"/peers/*.conf 2>/dev/null | head -1 || true)
+        if [[ -n $peer ]]; then
+          sed -n -e 's/^Endpoint *= */WG_ENDPOINT=/p' -e 's/^DNS *= */WG_DNS=/p' \
+            -e 's#^Address *= *\([0-9]*\.[0-9]*\.[0-9]*\)\.[0-9]*/32#WG_SUBNET=\1#p' "$peer" > /etc/xray/wg-peer.env
+        fi
+      fi
+    else
+      echo "note: WireGuard keys in ${found[*]} do not match the configuration and were left there" >&2
+    fi
+  fi
+fi
+
+# The helper sees /home read-only, and telegram/config.ini is in this checkout.
+install -d -m 0755 "/etc/systemd/system/xray-ui-helper@.service.d"
+printf '[Service]\nReadWritePaths="-%s/telegram"\n' "$PWD" \
+  > "/etc/systemd/system/xray-ui-helper@.service.d/zz-checkout.conf"
+
 systemctl daemon-reload
 
 # A ruleset that is already loaded takes up a new nftables.conf only now, and
@@ -127,6 +167,7 @@ install -d -o root -g xray-ui -m 0750 /etc/xray/ui
 if [[ ! -e /etc/xray/ui/ui.json ]]; then
   echo '{"port": 2081, "days": 30}' > /etc/xray/ui/ui.json
 fi
+PORT=$(python3 -c 'import json; print(int(json.load(open("/etc/xray/ui/ui.json")).get("port", 2081)))')
 if [[ ! -e /etc/xray/ui/cert.key ]]; then
   xray tls cert -domain="$(uname -n)" -name=xray-tproxy -org=xray-tproxy \
     -expire=87600h -file=/etc/xray/ui/cert >/dev/null
@@ -145,8 +186,8 @@ systemctl enable --now xray-ui-helper.socket
 systemctl enable xray-ui.service
 systemctl restart xray-ui.service
 echo
-echo "web page:    https://<this router>:2081, for example:"
-ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print "             https://" $4 ":2081" }'
+echo "web page:    https://<this router>:$PORT, for example:"
+ip -4 -o addr show scope global | awk -v port="$PORT" '{ sub("/.*", "", $4); print "             https://" $4 ":" port }'
 if [[ -n "$NEW_PASSWORD" ]]; then
   echo "$NEW_PASSWORD   (shown once; new one: sudo $PWD/webui/server.py password)"
   echo "certificate: SHA-256 $(python3 -c 'import hashlib, ssl
@@ -164,7 +205,9 @@ echo
 if [[ -e /etc/xray/ui/off.json ]] && ! systemctl is-enabled -q xray.service; then
   echo "off    the proxy was turned off on the web page, so it stays off"
 elif compgen -G "/etc/xray/conf/*.json" >/dev/null; then
-  if xray -test -confdir /etc/xray/conf; then
+  # with the geo folder the service uses, which the page can change
+  assets=$(systemctl show -p Environment xray.service | grep -o 'XRAY_LOCATION_ASSET=[^ ]*' || true)
+  if env $assets xray -test -confdir /etc/xray/conf; then
     systemctl enable --now xray.service
     # Named although xray.service starts it too: a unit file that put() kept
     # from an older install may not, and then nothing is captured and no log

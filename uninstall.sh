@@ -2,10 +2,12 @@
 # uninstall - undo install.sh, and leave the network working.
 #
 #   sudo ./uninstall.sh           units, ruleset, routing, the web page and its
-#                                 account. Keeps your config and its settings
+#                                 account, and the unit drop-ins the page wrote.
+#                                 Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
 #                                 list, the proxies turned off, the page's
-#                                 password and certificate, and the xray user
+#                                 password and certificate, WireGuard's keys in
+#                                 /etc/xray/wg-peer, and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root
 #
@@ -42,6 +44,7 @@ UNITS="$ROOT/usr/lib/systemd/system"
 CONF="$ROOT/etc/xray"
 STATE="$ROOT/var/lib/xray"
 LINK="$ROOT/usr/local/bin/xray-refresh"
+DROPINS="$ROOT/etc/systemd/system"
 PAGE_UNITS=(xray-ui.service xray-ui-helper.socket)
 
 PURGE=0; RUNTEST=0
@@ -104,6 +107,12 @@ remove_files() {
   rm -f "$UNITS/xray.service" "$UNITS/xray-nftables.service" \
         "$UNITS/xray-refresh.service" "$UNITS/xray-refresh.timer" "$LINK"
   rm -f "$ROOT/run/xray-refresh.lock" "$ROOT/run/xray-conf.lock"
+  # Only the files install.sh and the page wrote: yours stay, and their folders.
+  local drop
+  for drop in xray.service xray-refresh.service xray-refresh.timer "xray-ui-helper@.service"; do
+    rm -f "$DROPINS/$drop.d/zz-xray-ui.conf" "$DROPINS/$drop.d/zz-checkout.conf"
+    rmdir "$DROPINS/$drop.d" 2>/dev/null || true
+  done
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl reset-failed xray.service xray-nftables.service \
                          xray-refresh.service >/dev/null 2>&1 || true
@@ -177,6 +186,12 @@ seed() {
         "$work/root/usr/local/lib/xray-ui/server.py" \
         "$work/root/etc/xray/ui/password" \
         "$work/root/var/lib/xray-ui/sessions.json"
+  local d="$work/root/etc/systemd/system"
+  mkdir -p "$d/xray.service.d" "$d/xray-refresh.service.d" "$d/xray-refresh.timer.d" \
+           "$d/xray-ui-helper@.service.d"
+  touch "$d/xray.service.d/zz-xray-ui.conf" "$d/xray-refresh.service.d/zz-xray-ui.conf" \
+        "$d/xray-refresh.timer.d/zz-xray-ui.conf" "$d/xray-ui-helper@.service.d/zz-checkout.conf" \
+        "$d/xray-refresh.timer.d/override.conf"
 }
 run() { env UNINSTALL_ROOT="$work/root" "$SELF" "$@"; }
 
@@ -191,6 +206,13 @@ ok "units and the launcher are removed"
 [[ ! -e "$work/root/run/xray-refresh.lock" && ! -e "$work/root/run/xray-conf.lock" ]] \
   || die "a lock file survived"
 ok "the lock files are removed"
+
+# The page's settings drop-ins go; one written by hand stays.
+d="$work/root/etc/systemd/system"
+[[ ! -e "$d/xray.service.d" && ! -e "$d/xray-refresh.service.d" && ! -e "$d/xray-ui-helper@.service.d" \
+   && ! -e "$d/xray-refresh.timer.d/zz-xray-ui.conf" ]] || die "a drop-in of the page survived"
+[[ -e "$d/xray-refresh.timer.d/override.conf" ]] || die "a drop-in written by hand was removed"
+ok "the page's drop-ins are removed, and yours kept"
 
 # install.sh adds the web page, so uninstall.sh removes it.
 for f in usr/lib/systemd/system/xray-ui.service usr/lib/systemd/system/xray-ui-helper.socket \

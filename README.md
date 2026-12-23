@@ -1,7 +1,7 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
-A web page on the router turns it on and off, manages the proxies, chooses what goes through them and shows what it is doing.
+A web page on the router turns it on and off, manages the proxies, chooses what goes through them, changes the other settings and shows what it is doing.
 
 ## Setup
 
@@ -32,7 +32,7 @@ docker compose up -d
 
 **Add the bot before starting it.** For a channel that means *Manage channel -> Administrators -> Add admin*, leaving "Post Messages" on: a channel accepts posts only from admins, so a bot that is merely subscribed cannot publish. A group only needs the bot as a member. The id is resolved once at startup and the container exits with the reason if it cannot be.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page and its account, keeping your confdir, the published list, the proxies you turned off and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, keeping your confdir, the published list, the proxies you turned off, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -55,6 +55,7 @@ The page can:
 - switch between sending only the listed sites through the proxies and sending everything
 - add sites to the list and remove them
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
+- change every other setting on its Settings page
 
 A log is shown unredacted, and xray's errors can quote a user ID or a key.
 Treat a downloaded log as a secret.
@@ -101,14 +102,51 @@ While the proxy is off, a change is saved and takes effect when you turn it on.
 
 `sub2xray.py init --force` writes `10-routing.json` anew, with the position its `--mode` names.
 
+### Settings
+
+Settings has every other value you would otherwise set by hand.
+Changes wait at the bottom of the page until you press **Test and apply**, like proxies and sites.
+They are tested first: xray tests the configuration, `nft -c` tests the capture, and a value that would not work changes nothing.
+If xray does not start listening with them, the old files are put back.
+
+| group | what it changes | kept in |
+|---|---|---|
+| Subscriptions | name, address, on and off; how many proxies are kept | `subscriptions.txt`, a drop-in of `xray-refresh.service` |
+| Refresh | when a refresh runs and how long it tests | drop-ins of `xray-refresh.timer` and `.service`, `ui.json` |
+| Proxy choice | how the balancer picks, how often proxies are tested | `10-routing.json` |
+| Ports and capture | the SOCKS, VLESS and capture ports; ports and networks never captured | `00-inbounds.json`, `capture.nft` |
+| Logging | log level and connection log | `00-inbounds.json` |
+| Services | how `xray.service` restarts, its file limit and geo folder | a drop-in of `xray.service` |
+| WireGuard | devices with their QR codes, and what a new device is told | `/etc/xray/wg-peer.env`, `/etc/xray/wg-peer/`, `05-wireguard.json` |
+| Telegram | shown when `telegram/config.ini` exists; saving restarts the container | `telegram/config.ini` |
+| This page | port, sign-in time, password, certificate | `/etc/xray/ui/` |
+| Config files | `10-routing.json` and `00-inbounds.json` as text | the file itself |
+
+The drop-ins are files named `zz-xray-ui.conf` under `/etc/systemd/system/`, so `install.sh --force-units` keeps them.
+Delete one, then run `sudo systemctl daemon-reload`, to go back to the unit's own values.
+A refresh changes none of these settings.
+Fixed values shows what cannot be changed, such as file locations and service names.
+
+A subscription you turn off stays in `subscriptions.txt` as a `#off name url` line.
+The next refresh drops its proxies.
+With no subscription on, a refresh keeps the proxies it has and reports that none is listed.
+
+A device is added or removed at once, not with the other changes.
+`wg-peer.sh` and the page share `/etc/xray/wg-peer/` and `wg-peer.env`.
+`install.sh` copies the keys an earlier run left in a home folder there, if they match the configuration.
+
+A new page port opens beside the old one, and the old one closes once the page has loaded on the new one.
+The browser may ask about the certificate again for the new port.
+The page cannot use a port below 1024.
+
 ### On, off and sign-in
 
 Off stops the schedule and a running refresh, then removes the capture and stops xray.
 On tests the configuration first, and changes nothing if xray refuses it.
 
-A sign-in lasts 30 days on each device.
+A sign-in lasts 30 days on each device, unless you change that on the page.
 After five wrong passwords, every sign-in waits a minute, and the wait doubles with each further wrong one.
-To set a new password, which also signs every device out:
+Change the password under Settings, This page, or in a terminal; either signs every device out:
 
 ```sh
 sudo ./webui/server.py password
@@ -116,14 +154,15 @@ sudo ./webui/server.py password
 
 If someone else's wrong tries lock you out, `sudo systemctl restart xray-ui` ends the wait.
 
-Port 2081 is never captured, so the page opens when the proxy is off or broken.
+The page's port, 2081 unless you change it, is never captured, so the page opens when the proxy is off or broken.
 It answers on the internet side too, unless your firewall closes the port there.
 The page runs as the account `xray-ui`, which has no rights.
 Whatever needs root it asks of `webui/helper.py`, which knows a short fixed list of requests.
 
-The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh` again after `git pull`.
+The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh --force-units` again after `git pull`.
 If you turned xray-tproxy off on the page, it stays off through that, and so does every proxy you turned off.
-The number of days and the paths of your own certificate and key (`cert`, `key`) are in `/etc/xray/ui/ui.json`.
+The page's own settings are in `/etc/xray/ui/ui.json`: `port`, `days`, and the paths of your own certificate and key (`cert`, `key`).
+A certificate you paste on the page is stored beside it.
 Restart `xray-ui` after editing it.
 The account `xray-ui` must be able to read both files.
 The page cannot see files under `/home`, `/root` or `/tmp`.
@@ -155,6 +194,8 @@ sudo -E ./sub2xray.py pool --name x sub.txt # add a pool by hand
 sudo -E WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
 ```
 
+`WG_ENDPOINT` and the other `WG_` values that you do not give are read from `/etc/xray/wg-peer.env`.
+
 Every script has `--help` and a hermetic `selftest` that needs no service and no network. The two services have a test of their own, `systemd/selftest.sh`, which needs Docker.
 
 ## Files
@@ -168,9 +209,10 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
 | `/etc/xray/disabled.json` | the web page | the proxies you turned off |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
-| `/etc/xray/subscriptions.txt` | **you** | `<pool-name> <url>` per line |
+| `/etc/xray/subscriptions.txt` | **you**, or the web page | `<pool-name> <url>` per line |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
-| `/etc/xray/capture.nft` | **you** | the ruleset's account, ports and networks |
+| `/etc/xray/capture.nft` | **you**, or the web page | the ruleset's account, ports and networks |
+| `/etc/xray/wg-peer/`, `wg-peer.env` | `wg-peer` and the web page | WireGuard keys, client files and settings |
 | `/etc/xray/ui/` | `install.sh` | the web page's settings, password hash and certificate |
 | `/var/lib/xray/working.txt` | `refresh.sh` | the last settled export |
 
@@ -213,7 +255,7 @@ sudo systemctl disable --now xray-refresh.timer xray xray-nftables
 
 **Logging must stay on stdout.** Point `log.access`/`log.error` at files and journald goes quiet, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.
 
-**Ports 22, 2080, 2081 and 8585 stay direct, both ways.** `KEEP_DIRECT_PORTS` in `/etc/xray/capture.nft`; after editing it, `sudo systemctl reload xray-nftables`. Whatever `prerouting` will not tproxy, `output` must not mark, or the packet is routed to `lo`, refused, and silently dropped - `git pull` over ssh timing out after two minutes is what that looks like. To put github ssh through the pool, do it in ssh, not nftables:
+**Ports 22, 2080, 2081 and 8585 stay direct, both ways.** `KEEP_DIRECT_PORTS` in `/etc/xray/capture.nft`, or Ports and capture on the web page; after editing it, `sudo systemctl reload xray-nftables`. Whatever `prerouting` will not tproxy, `output` must not mark, or the packet is routed to `lo`, refused, and silently dropped - `git pull` over ssh timing out after two minutes is what that looks like. To put github ssh through the pool, do it in ssh, not nftables:
 
 ```
 # ~/.ssh/config

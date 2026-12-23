@@ -24,12 +24,17 @@
 #   XRAY_CONFDIR=conf                   ./conf, same var+default as sub2xray.py
 #   WG_CONF_NAME=05-wireguard.json      this script's file within it
 #   XRAY_CONF=$XRAY_CONFDIR/$WG_CONF_NAME   set directly to override both
-#   WG_STATE=$HOME/.local/share/wg-peer   keys + generated confs
+#   WG_STATE=/etc/xray/wg-peer          keys + generated confs, where install.sh
+#                                       made it and you may write to it, else
+#                                       $HOME/.local/share/wg-peer
 #   WG_ENDPOINT=vpn.example.com:51820   what the phone dials
 #   WG_DNS=1.1.1.1
 #   WG_SUBNET=10.100.0                  server is .1, peers .2+
 #   WG_PORT=51820                       wireguard listen port (init/seed only)
 #   XRAY_UNIT=xray                      systemd unit to restart after a change
+#
+# WG_ENDPOINT, WG_DNS, WG_SUBNET and WG_PORT that are not set are read from
+# /etc/xray/wg-peer.env, which the web page writes (WG_ENV names another file).
 #
 # One xray: $XRAY_CONF lives INSIDE the sub2xray confdir, so
 # `xray run -confdir /etc/xray/conf` serves socks, http and wireguard from one
@@ -67,7 +72,21 @@ set -euo pipefail
 XRAY_CONFDIR="${XRAY_CONFDIR:-conf}"
 WG_CONF_NAME="${WG_CONF_NAME:-05-wireguard.json}"
 XRAY_CONF="${XRAY_CONF:-$XRAY_CONFDIR/$WG_CONF_NAME}"
-WG_STATE="${WG_STATE:-$HOME/.local/share/wg-peer}"
+# The selftest must not take anything from the machine it runs on.
+WG_ENV="${WG_ENV:-/etc/xray/wg-peer.env}"
+if [[ "${1:-}" == selftest ]]; then
+  WG_ENV=/dev/null WG_STATE="${WG_STATE:-/nonexistent}"
+elif [[ -f "$WG_ENV" ]]; then
+  while IFS='=' read -r key value; do
+    case "$key" in WG_ENDPOINT|WG_DNS|WG_SUBNET|WG_PORT)
+      [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value" ;;
+    esac
+  done < "$WG_ENV"
+fi
+if [[ -z "${WG_STATE:-}" ]]; then
+  WG_STATE=/etc/xray/wg-peer
+  [[ -d $WG_STATE && -w $WG_STATE ]] || WG_STATE="$HOME/.local/share/wg-peer"
+fi
 WG_ENDPOINT="${WG_ENDPOINT:-vpn.example.com:51820}"
 WG_DNS="${WG_DNS:-1.1.1.1}"
 WG_SUBNET="${WG_SUBNET:-10.100.0}"

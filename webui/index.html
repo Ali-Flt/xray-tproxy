@@ -73,7 +73,21 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .pend button:disabled{opacity:.6}
 .login{max-width:340px;margin:0 auto;padding:54px 18px;display:grid;gap:14px}
 .login label{display:grid;gap:4px;font-weight:500}.err{color:var(--bad)}
+.set{display:grid;grid-template-columns:172px minmax(0,1fr);gap:18px}
+#groups{display:grid;gap:1px;align-content:start}#groups button{text-align:start;background:none;border:0;color:var(--mut);padding:6px 10px}
+#groups button[aria-pressed=true]{background:var(--s2);color:var(--ink);font-weight:600}
+.set>select{display:none}.set h3{margin-bottom:6px}
+.fld{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,230px);gap:2px 18px;padding:10px 0;border-top:1px solid var(--ln);align-items:center;align-content:start}.fld:first-child{border-top:0}
+.fld>label,.fld>b{font-weight:500;overflow-wrap:anywhere}.fld .h,.fld .c{grid-column:1;color:var(--mut);font-size:12.5px;overflow-wrap:anywhere}.fld .c{font-size:12px}
+.fld .v{grid-row:1/span 3;grid-column:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.fld .v>input,.fld .v>select{flex:1;min-width:0;width:auto}
+.fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
+.fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
+#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
+.qr{justify-self:start;width:min(280px,100%);height:auto;border-radius:6px;border:1px solid var(--ln)}
+.fixed{grid-template-columns:minmax(0,1fr)}
 @media (max-width:640px){
+ .set{grid-template-columns:minmax(0,1fr)}#groups{display:none}.set>select{display:block}
+ .fld{grid-template-columns:minmax(0,1fr)}.fld .v{grid-column:1;grid-row:auto;margin-top:5px;justify-content:flex-start}
  main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}.pend{padding:11px 12px}
  .add select{width:100%}
  .two{grid-template-columns:minmax(0,1fr)}
@@ -106,6 +120,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
     <button type="button" data-page="proxies">Proxies</button>
     <button type="button" data-page="routing">Routing</button>
     <button type="button" data-page="logs">Logs</button>
+    <button type="button" data-page="settings">Settings</button>
   </nav>
   <main class="wrap">
     <div class="note bad" id="dead" role="alert" hidden>
@@ -174,6 +189,15 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
       </section>
     </div>
 
+    <div id="settings" hidden>
+      <p class="m" id="setwait">Reading the settings.</p>
+      <section class="set" id="setbody" hidden>
+        <div id="groups"></div>
+        <select id="group" aria-label="Settings group"></select>
+        <div><h3></h3><div id="pane"></div></div>
+      </section>
+    </div>
+
     <section id="logs" hidden>
       <div class="top"><div class="seg" id="units"></div></div>
       <div class="top">
@@ -202,9 +226,15 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
   ["xray-refresh", "xray-refresh", "Renews the subscription proxies"]];
 // What was changed on the Routing and Proxies pages and not yet applied. "switch"
 // maps a proxy's id to the wanted state, "put" holds added and edited proxies.
-const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Set(), put: []});
+// "set" maps a setting to its new text, "subs" a subscription's name to what it
+// should be, "files" a file's name to its new text and the version it was made from.
+const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Set(), put: [],
+  set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
-  draft: clean(), waiting: false, attempt: 0, proxies: null, form: null};
+  draft: clean(), waiting: false, attempt: 0, proxies: null, form: null,
+  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0};
+const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
+  "WireGuard", "Telegram", "This page", "Config files", "Fixed values"];
 const EXAMPLES = {link: "trojan://made-up-password@tokyo.example:443?security=tls&sni=tokyo.example#tokyo",
   json: JSON.stringify({protocol: "vless", settings: {address: "oslo.example", port: 443,
     id: "11111111-1111-4111-8111-111111111111", encryption: "none"},
@@ -241,6 +271,8 @@ function say(text, bad, from, lead) {
 function signedOut() {
   S.status = null;
   S.proxies = null;
+  S.settings = S.qr = null;
+  S.open = "";
   closeForm();
   S.draft = clean();
   S.waiting = false;
@@ -282,6 +314,246 @@ async function loadLog() {
     if (S.noteFrom === "log") say();
     drawLog(true);
   } else if (!answer.ok && !$("#app").hidden) say(answer.error, true, "log");
+}
+
+async function loadSettings() {
+  const answer = await api("/api/settings");
+  if (answer.ok) {
+    S.settings = answer;
+    if (S.noteFrom === "settings") say();
+    draw();
+  } else if (!$("#app").hidden) say(answer.error, true, "settings");
+}
+
+const field = key => S.settings.fields.find(f => f.key === key);
+const unchanged = (key, value) => field(key).secret ? !value : value.trim() === (field(key).value ?? "");
+
+// The draft against what the router has now, for the Settings page.
+function settingChanges() {
+  const d = S.draft, data = S.settings;
+  if (!data) return {set: {}, subs: [], unsub: [], files: []};
+  const have = name => data.subs.find(x => x.name === name);
+  return {set: Object.fromEntries([...d.set].filter(([key, value]) => field(key) && !unchanged(key, value))),
+    subs: [...d.subs.values()].filter(x => !have(x.name) || have(x.name).url !== x.url || have(x.name).on !== x.on),
+    unsub: [...d.unsub].filter(have),
+    files: [...d.files].filter(([name, f]) => data.files.some(x => x.name === name && x.text !== f.text))
+      .map(([name, f]) => ({name, ...f}))};
+}
+
+function settingWords(c) {
+  const have = name => S.settings.subs.find(x => x.name === name);
+  return [...Object.entries(c.set).map(([key, value]) => {
+      const f = field(key);
+      return f.secret ? `${f.label} changed` : `${f.label}: ${value.trim() || "empty"}`;
+    }),
+    ...c.subs.map(x => {
+      const was = have(x.name);
+      return (!was ? "Add" : was.url === x.url ? x.on ? "Turn on" : "Turn off" : "Change") + " subscription " + x.name;
+    }),
+    ...c.unsub.map(name => "Remove subscription " + name),
+    ...c.files.map(f => "Change " + f.name)];
+}
+
+function drawSettings() {
+  const data = S.settings;
+  $("#setwait").hidden = !!data;
+  $("#setbody").hidden = !data;
+  if (!data) return;
+  const groups = GROUPS.filter(g => g !== "Telegram" || data.telegram);
+  if (!groups.includes(S.group)) S.group = groups[0];
+  const d = S.draft;
+  // Rebuilt only on a change, so polling keeps the focus and what is being typed.
+  const key = JSON.stringify([data, S.group, S.file, S.open, S.qr, S.round, [...d.subs], [...d.unsub], S.busy]);
+  if (drawSettings.key === key) return;
+  drawSettings.key = key;
+  $("#groups").replaceChildren(...groups.map(g => {
+    const b = el("button", {type: "button", textContent: g});
+    b.dataset.group = g;
+    b.setAttribute("aria-pressed", g === S.group);
+    return b;
+  }));
+  $("#group").replaceChildren(...groups.map(g => el("option", {value: g, textContent: g, selected: g === S.group})));
+  $("#setbody h3").textContent = S.group;
+  const pane = $("#pane"), fields = data.fields.filter(f => f.group === S.group).map(fieldRow);
+  if (S.group === "Subscriptions") pane.replaceChildren(...subscriptionRows(), ...fields);
+  else if (S.group === "WireGuard") pane.replaceChildren(...deviceRows(), ...fields);
+  else if (S.group === "This page") pane.replaceChildren(...fields, ...pageRows());
+  else if (S.group === "Config files") pane.replaceChildren(...fileRows());
+  else if (S.group === "Fixed values") pane.replaceChildren(
+    el("p", {className: "m lead", textContent: "Shown, not editable. Changing them would disconnect this page from what it controls."}),
+    ...data.fixed.map(x => el("div", {className: "fld fixed"}, el("b", {textContent: x.what}),
+      el("div", {className: "h", textContent: x.why}), el("div", {className: "c", textContent: x.names}))));
+  else pane.replaceChildren(...fields);
+}
+
+function fieldRow(f) {
+  const id = "f-" + f.key, value = S.draft.set.get(f.key) ?? f.value ?? "";
+  const input = f.options ? el("select", {id}, ...f.options.map(o => el("option", {value: o, textContent: o})))
+    : el("input", {id, spellcheck: false, autocapitalize: "off", autocomplete: "off",
+        type: f.secret ? "password" : "text",
+        placeholder: f.value === null ? "Not there yet" : f.secret && f.saved ? "Saved" : ""});
+  input.value = value;
+  input.disabled = f.value === null;
+  input.dataset.set = f.key;
+  const row = el("div", {className: "fld" + (S.draft.set.has(f.key) && !unchanged(f.key, value) ? " ch" : "")},
+    el("label", {htmlFor: id, textContent: f.label}),
+    el("div", {className: "v"}, input, ...f.unit ? [el("small", {textContent: f.unit})] : []));
+  if (f.help) row.append(el("div", {className: "h", textContent: f.help}));
+  row.append(el("div", {className: "c", textContent: f.kept}));
+  return row;
+}
+
+function subscriptionRows() {
+  const d = S.draft;
+  const names = [...new Set([...S.settings.subs.map(x => x.name), ...d.subs.keys()])].filter(n => !d.unsub.has(n));
+  const rows = names.map(name => {
+    const was = S.settings.subs.find(x => x.name === name), sub = d.subs.get(name) || was;
+    const sw = el("button", {type: "button", className: "sw"}, el("i"));
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", sub.on);
+    sw.setAttribute("aria-label", "Use " + name);
+    sw.dataset.sub = name;
+    const remove = el("button", {type: "button", className: "q", textContent: "Remove"});
+    remove.dataset.unsub = name;
+    remove.setAttribute("aria-label", "Remove " + name);
+    const changed = !was || was.on !== sub.on || was.url !== sub.url;
+    return el("div", {className: "fld" + (changed ? " ch" : "")}, el("label", {textContent: name}),
+      el("div", {className: "v"}, sw, remove), el("div", {className: "h", textContent: sub.url}));
+  });
+  const form = el("form", {className: "add", id: "addsub"},
+    el("input", {id: "subname", placeholder: "Name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
+    el("input", {id: "suburl", placeholder: "https://", autocapitalize: "off", spellcheck: false}),
+    el("button", {textContent: "Add subscription"}));
+  $("#pane").dataset.subs = names.join(" ");
+  return [...rows.length ? rows : [el("p", {className: "m", textContent: "None."})],
+    el("div", {className: "fld wide"}, el("div", {className: "v"}, form),
+      el("p", {className: "err", id: "suberr", role: "alert", hidden: true}),
+      el("div", {className: "h", textContent: "The next refresh uses a change. With no subscription on, a refresh keeps the proxies it has."}))];
+}
+
+function button(text, data, more = {}) {
+  const b = el("button", {type: "button", textContent: text, ...more});
+  Object.assign(b.dataset, data);
+  return b;
+}
+
+function deviceRows() {
+  const data = S.settings, busy = !!S.busy;
+  const rows = data.devices.map(dev => {
+    const v = el("div", {className: "v"});
+    if (dev.name) v.append(button("Show QR code", {qr: dev.name}), button("Remove", {unwg: dev.name}, {className: "q", disabled: busy}));
+    const row = el("div", {className: "fld"}, el("label", {textContent: dev.name || "Added by hand"}), v,
+      el("div", {className: "h", textContent: dev.ip}));
+    if (S.qr && S.qr.name === dev.name) {
+      const img = el("img", {className: "qr", alt: "QR code for " + dev.name,
+        src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(S.qr.svg)});
+      row.append(el("div", {style: "grid-column:1/-1;display:grid;gap:6px;margin-top:8px"}, img,
+        el("small", {textContent: "Scan it with the WireGuard app. It holds the device's private key."}),
+        button("Hide QR code", {qr: ""}, {style: "justify-self:start"})));
+    }
+    return row;
+  });
+  if (data.missing.length) return [...rows, el("p", {className: "m lead",
+    textContent: `To add devices, install ${data.missing.join(", ")} on the router.`})];
+  const form = el("form", {className: "add", id: "adddev"},
+    el("input", {id: "devname", placeholder: "Device name", "ariaLabel": "Device name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
+    el("button", {textContent: S.busy === "wg" ? "Working" : "Add device", disabled: busy}));
+  return [...rows, el("div", {className: "fld wide"}, el("div", {className: "v"}, form),
+    el("div", {className: "h", textContent: "Adding or removing a device restarts xray right away, so connections drop for a few seconds."}))];
+}
+
+function pageRows() {
+  const own = S.settings.ownCert;
+  const password = el("div", {className: "fld"}, el("label", {textContent: "Password"}),
+    el("div", {className: "v"}, button("Change password", {open: "password"})),
+    el("div", {className: "h", textContent: "Changing it signs out every device."}));
+  if (S.open === "password") password.append(el("form", {className: "form", id: "pwform", style: "grid-column:1/-1"},
+    el("label", {}, "Current password", el("input", {id: "pwold", type: "password", autocomplete: "current-password", required: true})),
+    el("label", {}, "New password", el("input", {id: "pwnew", type: "password", autocomplete: "new-password", required: true})),
+    el("p", {className: "err", id: "pwerr", role: "alert", hidden: true}),
+    el("div", {className: "top"}, el("button", {className: "go", textContent: "Change password"}), button("Cancel", {open: ""}))));
+  const buttons = [button("Use my own", {open: "cert"})];
+  if (own) buttons.push(button("Use the router's", {cert: "router"}, {className: "q"}));
+  const cert = el("div", {className: "fld"}, el("label", {textContent: "Certificate"}),
+    el("div", {className: "v"}, ...buttons),
+    el("div", {className: "h", textContent: own ? "Your own is in use." : "Made by this router. Browsers warn once."}));
+  if (S.open === "cert") cert.append(el("form", {className: "form", id: "certform", style: "grid-column:1/-1"},
+    el("label", {}, "Certificate (PEM, with its chain)", el("textarea", {id: "certpem", spellcheck: false, required: true})),
+    el("label", {}, "Private key (PEM, without a passphrase)", el("textarea", {id: "keypem", spellcheck: false, required: true})),
+    el("p", {className: "err", id: "certerr", role: "alert", hidden: true}),
+    el("div", {className: "top"}, el("button", {className: "go", textContent: "Use this certificate"}), button("Cancel", {open: ""}))));
+  return [password, cert];
+}
+
+function fileRows() {
+  const files = S.settings.files;
+  const intro = el("p", {className: "m lead", textContent: "For everything without a field, such as DNS servers and the order of rules. It is tested like any other change."});
+  if (!files.length) return [intro, el("p", {textContent: "There is no configuration yet. sub2xray.py init writes it."})];
+  const now = files.find(f => f.name === S.file) || files[0], made = S.draft.files.get(now.name);
+  const seg = el("div", {className: "seg", style: "margin-bottom:10px"},
+    ...files.map(f => {
+      const b = button(f.name, {file: f.name});
+      b.setAttribute("aria-pressed", f === now);
+      return b;
+    }));
+  const box = el("textarea", {className: "file", id: "filetext", spellcheck: false, value: made ? made.text : now.text});
+  box.setAttribute("aria-label", now.name);
+  box.dataset.name = now.name;
+  return [intro, seg, box];
+}
+
+// A device is added or removed at once, not with the list of changes.
+async function device(name, add) {
+  S.busy = "wg";
+  S.qr = null;
+  say();
+  draw();
+  let answer;
+  for (;;) {
+    answer = await api("/api/do", {op: "wg", name, add});
+    if (!answer.busy || !S.status) break;
+    say("A refresh is changing the proxies. The device follows as soon as it lets go.", false, "wait");
+    await new Promise(done => setTimeout(done, 2000));
+  }
+  S.busy = null;
+  if (!S.status) return;
+  await loadSettings();
+  if (answer.ok && add) await showQr(name);
+  await load();
+  if (!S.status) return;
+  if (!answer.ok) say(answer.error, true);
+  else say(add ? "Scan its QR code with the WireGuard app." : "Its keys are deleted.", false, "",
+    add ? `Added ${name}.` : `Removed ${name}.`);
+}
+
+async function showQr(name) {
+  const answer = name ? await api("/api/do", {op: "qr", name}) : null;
+  if (answer && !answer.ok) return say(answer.error, true);
+  S.qr = answer;
+  draw();
+}
+
+function formSay(box, text) {
+  const p = $(box);
+  if (!p) return;
+  p.textContent = text;
+  p.hidden = !text;
+}
+
+async function changePassword() {
+  const answer = await api("/api/password", {current: $("#pwold").value, password: $("#pwnew").value});
+  if (!answer.ok) return formSay("#pwerr", answer.error + (answer.wait ? " Try again later." : ""));
+  signedOut();
+  $("#loginerr").textContent = "Password changed. Sign in with the new one.";
+  $("#loginerr").hidden = false;
+}
+
+async function certificate(cert, key) {
+  const answer = await api("/api/do", {op: "certificate", cert, key});
+  if (!answer.ok) return cert ? formSay("#certerr", answer.error) : say(answer.error, true);
+  S.open = "";
+  await loadSettings();
+  say("Reload the page; your browser may ask about the new certificate.", false, "", "Certificate changed.");
 }
 
 function track(s, box) {
@@ -382,7 +654,8 @@ function pend() {
   changes.push(...d.put.map(x => (x.tag ? "Change proxy " : "Add proxy ") + x.name),
     ...d.switch.map(x => (x.on ? "Turn on " : "Turn off ") + proxyName(x.id)),
     ...d.drop.map(tag => "Remove proxy " + S.proxies.proxies.find(p => p.tag === tag).name));
-  changes.push(...d.add.map(x => "Add " + x), ...d.remove.map(x => "Remove " + x));
+  changes.push(...d.add.map(x => "Add " + x), ...d.remove.map(x => "Remove " + x),
+    ...S.settings ? settingWords(settingChanges()) : []);
   $("#pend").hidden = !changes.length;
   if (!changes.length) return;
   const n = changes.length;
@@ -556,9 +829,12 @@ function draw() {
   $("#overview").hidden = S.page !== "overview";
   $("#proxies").hidden = S.page !== "proxies";
   $("#routing").hidden = S.page !== "routing";
+  $("#settings").hidden = S.page !== "settings";
   $("#logs").hidden = S.page !== "logs";
   pend();
-  if (S.page === "proxies") {
+  if (S.page === "settings") {
+    drawSettings();
+  } else if (S.page === "proxies") {
     drawProxies();
   } else if (S.page === "routing") {
     track(s, $("#paths"));
@@ -606,6 +882,7 @@ function go(page, unit) {
   draw();
   if (page === "logs") loadLog();
   if (page === "proxies") loadProxies();
+  if (page === "settings") { S.qr = null; S.open = ""; S.round++; loadSettings(); }
 }
 
 async function act(request, done) {
@@ -620,14 +897,15 @@ async function act(request, done) {
 
 async function applyChanges() {
   const attempt = ++S.attempt;
-  let answer, change;
+  let answer, change, settings;
   say();
   // A refresh holds the files for a while; the helper says so and writes nothing.
   for (;;) {
     S.busy = "apply";
     change = pending();
+    settings = settingChanges();
     draw();
-    answer = await api("/api/do", {op: "apply", ...change,
+    answer = await api("/api/do", {op: "apply", ...change, ...settings,
       put: change.put.map(({tag, name, form, text}) => ({tag, name, form, text}))});
     S.busy = null;
     if (!answer.busy) break;
@@ -648,9 +926,15 @@ async function applyChanges() {
     d.put = d.put.filter(x => !change.put.some(y => y.tag === x.tag && y.name === x.name && y.text === x.text));
     for (const {id, on} of change.switch) if (d.switch.get(id) === on) d.switch.delete(id);
     for (const tag of change.drop) d.drop.delete(tag);
+    for (const [key, value] of Object.entries(settings.set)) if (d.set.get(key) === value) d.set.delete(key);
+    for (const x of settings.subs) if (d.subs.get(x.name) === x) d.subs.delete(x.name);
+    for (const name of settings.unsub) d.unsub.delete(name);
+    for (const f of settings.files) if (d.files.get(f.name)?.text === f.text) d.files.delete(f.name);
+    S.round++;
   }
   // Before the status: the list of changes is counted against both.
   if (S.proxies) await loadProxies();
+  if (S.settings) await loadSettings();
   // After a refusal, a switch of a proxy that is gone would get every later apply refused too.
   if (!answer.ok && !answer.lost)
     for (const id of S.draft.switch.keys())
@@ -663,9 +947,23 @@ async function applyChanges() {
     const running = S.status.on && !S.status.dead;
     if (answer.rolledBack) say(answer.error, true, "", "Taken back.");
     else say(`${answer.error} ${running ? "xray keeps running with the old settings." : "The old settings stay."}`, true, "", "Refused, nothing changed.");
-  } else if (answer.off) say("The test passed. It takes effect when you turn the proxy on.", false, "", "Saved.");
-  else say(answer.restarted ? "The test passed, xray restarted and is running." : "xray did not have to restart.", false, "", "Applied.");
+  } else {
+    const more = (settings.subs.length || settings.unsub.length ? " The next refresh uses the changed subscriptions." : "") +
+      (answer.note ? " " + answer.note : "");
+    if (answer.off) say("The test passed. It takes effect when you turn the proxy on." + more, false, "", "Saved.");
+    else say((answer.restarted ? "The test passed, xray restarted and is running." : "xray did not have to restart.") + more, false, "", "Applied.");
+    if (answer.port) movePort(answer.port);
+  }
   scrollTo(0, 0);
+}
+
+// The old port stays open until the page has loaded on the new one.
+function movePort(port) {
+  const url = `https://${location.hostname}:${port}/`;
+  say("", false, "", "The page moves to port " + port + ".");
+  $("#msg").append(el("a", {href: url, textContent: "Open " + url}),
+    " if it does not open by itself. Your browser may ask about the certificate again.");
+  setTimeout(() => { location.href = url; }, 2000);
 }
 
 const turnOn = () => act({op: "on"}, "Turned on. The configuration passed its test, xray runs, and the capture is loaded. It also starts with the router.");
@@ -673,7 +971,7 @@ const turnOn = () => act({op: "on"}, "Turned on. The configuration passed its te
 $("#power").onclick = () => S.status.on ? act({op: "off"}, "Turned off. Your network is on plain internet, also after a restart of the router. This page stays reachable.") : turnOn();
 $("#again").onclick = turnOn;
 $("#apply").onclick = applyChanges;
-$("#discard").onclick = () => { S.draft = clean(); S.waiting = false; S.attempt++; closeForm(); if (S.noteFrom === "wait") say(); draw(); };
+$("#discard").onclick = () => { S.draft = clean(); S.waiting = false; S.attempt++; S.round++; closeForm(); if (S.noteFrom === "wait") say(); draw(); };
 $("#pxnew").onclick = () => openForm("");
 $("#fcancel").onclick = () => { closeForm(); draw(); };
 $("#fex").onclick = () => { $("#ftext").value = EXAMPLES[S.form.tab]; formError(""); };
@@ -710,6 +1008,26 @@ $("#out").onclick = async () => { await api("/api/logout", {}); signedOut(); };
 document.addEventListener("click", e => {
   const b = e.target.closest("button");
   if (!b) return;
+  if (b.dataset.group) { S.group = b.dataset.group; S.qr = null; S.open = ""; draw(); }
+  if (b.dataset.file) { S.file = b.dataset.file; draw(); }
+  if (b.dataset.open !== undefined) { S.open = b.dataset.open; draw(); }
+  if (b.dataset.qr !== undefined) showQr(b.dataset.qr);
+  if (b.dataset.unwg && confirm(`Remove ${b.dataset.unwg}? Its keys are deleted and it can no longer connect.`))
+    device(b.dataset.unwg, false);
+  if (b.dataset.cert === "router") certificate("", "");
+  if (b.dataset.sub !== undefined || b.dataset.unsub !== undefined) {
+    const d = S.draft, name = b.dataset.sub ?? b.dataset.unsub;
+    const was = S.settings.subs.find(x => x.name === name), sub = d.subs.get(name) || was;
+    if (b.dataset.unsub !== undefined) {
+      d.subs.delete(name);
+      if (was) d.unsub.add(name);
+    } else {
+      const next = {name, url: sub.url, on: !sub.on};
+      was && was.on === next.on && was.url === next.url ? d.subs.delete(name) : d.subs.set(name, next);
+    }
+    if (S.noteFrom !== "wait") say();
+    draw();
+  }
   if (b.dataset.page) go(b.dataset.page);
   if (b.dataset.log) go("logs", b.dataset.log);
   if (b.dataset.unit) go("logs", b.dataset.unit);
@@ -750,6 +1068,42 @@ document.addEventListener("click", e => {
     draw();
   }
 });
+$("#group").onchange = e => { S.group = e.target.value; S.qr = null; S.open = ""; draw(); };
+// Typed text goes into the list of changes without the pane being built again.
+function typed(e) {
+  const box = e.target, d = S.draft;
+  if (box.dataset.set) {
+    unchanged(box.dataset.set, box.value) ? d.set.delete(box.dataset.set) : d.set.set(box.dataset.set, box.value);
+    box.closest(".fld").classList.toggle("ch", d.set.has(box.dataset.set));
+  } else if (box.id === "filetext") {
+    const now = S.settings.files.find(f => f.name === box.dataset.name);
+    const base = d.files.get(now.name)?.base || now.base;
+    box.value === now.text ? d.files.delete(now.name) : d.files.set(now.name, {text: box.value, base});
+  } else return;
+  if (S.noteFrom !== "wait") say();
+  pend();
+}
+$("#pane").oninput = typed;
+$("#pane").onchange = typed;
+$("#pane").onsubmit = e => {
+  e.preventDefault();
+  const form = e.target.id;
+  if (form === "addsub") {
+    const name = $("#subname").value.trim().replace(/\s+/g, "-"), url = $("#suburl").value.trim();
+    const d = S.draft, taken = S.settings.subs.some(x => x.name === name && !d.unsub.has(name)) || d.subs.has(name);
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || name === "manual") return formSay("#suberr", 'Give it a name of letters, digits, - and _, not "manual".');
+    if (taken) return formSay("#suberr", `You already have a subscription named ${name}.`);
+    if (!/^https?:\/\/\S+$/.test(url)) return formSay("#suberr", "The address starts with http:// or https://.");
+    d.unsub.delete(name);
+    d.subs.set(name, {name, url, on: true});
+    if (S.noteFrom !== "wait") say();
+    draw();
+  } else if (form === "adddev") {
+    const name = $("#devname").value.trim();
+    if (name) device(name, true);
+  } else if (form === "pwform") changePassword();
+  else if (form === "certform") certificate($("#certpem").value.trim() + "\n", $("#keypem").value.trim() + "\n");
+};
 for (const [unit, name] of UNITS) {
   const b = el("button", {type: "button", textContent: name});
   b.dataset.unit = unit;
@@ -776,6 +1130,7 @@ setInterval(() => {
   load();
   if (S.page === "logs" && S.follow) loadLog();
   if (S.page === "proxies") loadProxies();
+  if (S.page === "settings") loadSettings();
 }, 4000);
 load();
 </script>
