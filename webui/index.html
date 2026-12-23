@@ -331,8 +331,11 @@ function pending() {
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
     drop: [...d.drop].filter(tag => own.some(p => p.tag === tag)),
     // One that is not listed stays: a refresh that is writing the pool hides it for a while.
-    switch: [...d.switch].filter(([id, on]) => !S.proxies.proxies.some(p => p.id === id && p.on === on))
-      .map(([id, on]) => ({id, on}))};
+    // A proxy and your own copy of it share an id, so one of them may differ.
+    switch: [...d.switch].filter(([id, on]) => {
+      const rows = S.proxies.proxies.filter(p => p.id === id);
+      return !rows.length || rows.some(p => p.on !== on);
+    }).map(([id, on]) => ({id, on}))};
 }
 
 const names = {};   // by id, for a switch whose proxy is out of the list for a while
@@ -648,6 +651,10 @@ async function applyChanges() {
   }
   // Before the status: the list of changes is counted against both.
   if (S.proxies) await loadProxies();
+  // After a refusal, a switch of a proxy that is gone would get every later apply refused too.
+  if (!answer.ok && !answer.lost)
+    for (const id of S.draft.switch.keys())
+      if (!S.proxies.proxies.some(p => p.id === id)) S.draft.switch.delete(id);
   await load();
   if (!S.status) return;
   if (answer.lost) {
