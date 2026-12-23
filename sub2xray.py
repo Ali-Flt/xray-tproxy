@@ -2267,8 +2267,6 @@ def _selftest():
         assert "inbound-external" not in [i["tag"] for i in inb_json["inbounds"]]
         blob = json.dumps(inb_json)
         assert "192.168.1." not in blob and "fb78e7cd" not in blob, blob
-        # ...and logging must stay on stdout, or journald has nothing and
-        # alive.sh reads an empty window as "nothing ever failed".
         # The error log stays on stdout: journald is what alive.sh reads.
         assert "error" not in inb_json["log"]
         # The access log is off by default. Unset it is not off, it is stdout,
