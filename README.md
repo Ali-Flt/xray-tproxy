@@ -103,7 +103,7 @@ sudo -E ./alive.sh                          # what is failing, report only
 sudo -E ./alive.sh --prune                  # ...and delete it
 sudo -E ./sub2xray.py export                # the pool, back as URIs, on stdout
 sudo -E ./sub2xray.py pool --name x sub.txt # add a pool by hand
-WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
+sudo -E WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
 ```
 
 Every script has `--help` and a hermetic `selftest` that needs no service and no network. The two services have a test of their own, `systemd/selftest.sh`, which needs Docker.
@@ -177,8 +177,9 @@ That leaves port 22 alone. In `selective` mode it still goes direct, because ssh
 
 **`geosite:`/`geoip:` rules need the `.dat` files**, and a missing or misspelled one is a hard startup failure. `xray.service` sets `XRAY_LOCATION_ASSET=/usr/share/xray`; Debian and the official installer use `/usr/local/share/xray`. The files bundled with current Xray releases hold fewer lists than before: most country codes are gone from `geoip.dat`, and `geosite:category-ads-all` is much shorter, so fewer ads are blocked. Every list this project writes itself is still there; run `xray -test` if you added your own.
 
-**WireGuard peers follow the same rules as the LAN.** In `selective` mode their listed sites leave through the pool and the rest goes direct.
-Xray matches a peer's traffic to `domains.txt` only when the WireGuard inbound has `sniffing`, which `wg-peer.sh add` and `regen` put there if it is missing.
+**The routing rules apply to WireGuard peers too.** In `selective` mode their listed sites leave through the pool and the rest goes direct.
+In both modes ads are blocked and torrents go direct.
+Xray can match a peer's traffic to these rules only when the WireGuard inbound has `sniffing`, which `wg-peer.sh add` and `regen` put there if it is missing.
 
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
@@ -244,8 +245,9 @@ sudo /usr/local/bin/xray-refresh            # 4. rebuilds the pool; takes minute
 sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 ```
 
-An older checkout sent the listed sites of WireGuard peers out directly, and `regen` corrects that.
-Run it as the account that added the peers, with the `WG_ENDPOINT` and `WG_DNS` you used then, because it writes both into the stored client files.
+In `selective` mode an older checkout sent the listed sites of WireGuard peers out directly, and `regen` corrects that.
+From then on the rules for ads and torrents apply to peers too.
+Run `regen` the way you ran `add`, with the same `WG_ENDPOINT` and `WG_DNS`, because it writes both into the stored client files.
 Nothing changes on the devices.
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
