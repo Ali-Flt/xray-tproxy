@@ -508,6 +508,11 @@ grep -q '"full:a.example"' "$work/conf/10-routing.json" \
   || die "dns-nodes does not name the refreshed pool: $out"
 ok "a cycle waits for a change from the web page, and keeps dns-nodes on the pool's names"
 
+# Restarting and pruning (alive.sh reads the journal) both happen under the lock.
+for t in systemctl journalctl; do
+  cp "$work/bin/$t" "$work/$t.plain"
+  sed -i "1a flock -n \"\$REFRESH_CONFLOCK\" true && echo \"unlocked $t \$1\" >> \"\$CALLS\"" "$work/bin/$t"
+done
 stub sleep <<'EOF'
 flock -n "$REFRESH_CONFLOCK" true && echo free >> "$CALLS" || echo held >> "$CALLS"
 exec /usr/bin/sleep "$@"
@@ -516,8 +521,12 @@ EOF
 out=$(run) || die "a clean cycle exited non-zero: $out"
 grep -q '^free' "$CALLS" || die "the lock was never free while the pool settled: $(cat "$CALLS")"
 grep -q '^held' "$CALLS" && die "the lock was held while waiting: $(cat "$CALLS")"
+grep -qE '^unlocked (systemctl restart|journalctl)' "$CALLS" \
+  && die "it restarted or pruned without the lock: $(cat "$CALLS")"
 rm "$work/bin/sleep"
-ok "the lock is free while the cycle waits for the pool to settle"
+mv "$work/systemctl.plain" "$work/bin/systemctl"
+mv "$work/journalctl.plain" "$work/bin/journalctl"
+ok "the lock is free while the cycle waits, and held while it restarts and prunes"
 
 # Stopped after the first of two subscriptions was pooled, dns-nodes names only
 # that one's server until the old pool and its names are back.

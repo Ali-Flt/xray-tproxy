@@ -761,6 +761,15 @@ def selftest():
         assert files() == before and not calls(), calls()
         ok("while a refresh writes the pool a change waits and writes nothing")
 
+        twins = confdir + "/50-pool-twin-01.json"
+        with open(twins, "w") as f:
+            json.dump({"outbounds": [{"tag": "prox-twin-1", "protocol": "freedom"}] * 2}, f)
+        reply = change("listed")
+        assert not reply["ok"] and "share the tag prox-twin-1" in reply["error"], reply
+        assert files() == before and not any(" restart " in c for c in calls()), calls()
+        os.remove(twins)
+        ok("two proxies under one tag are refused before anything is written")
+
         state(units={})
         assert change("listed") == {"ok": True, "restarted": False, "off": True}
         assert files() != before and not any(" restart " in c or " start " in c

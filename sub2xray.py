@@ -2366,6 +2366,15 @@ def _selftest_switch():
         refused("has no rule for the tcp,udp network", lambda: apply(d, subs, "all"))
         assert (read(d, DOMAINS), read(d)) == (before[1], json_text(conf))
 
+        # without a refresh, a router with its own DNS service needs the names at once
+        cli("init", "--force", "--mode", "full")
+        conf = json.loads(read(d))
+        assert conf["dns"]["servers"][0]["tag"] == NODES, "init --mode full wrote no dns-nodes"
+        conf["routing"]["rules"] = [r for r in conf["routing"]["rules"]
+                                    if not ("domain" in r and r.get("balancerTag"))]
+        replace_file(os.path.join(d, ROUTING), json_text(conf))
+        refused("rule for the listed sites", lambda: apply(d, subs, "listed"))
+
         check_outbounds(d)
         write_pool(d, "twin", [parse("trojan://pw@c.example:443", "prox-main-1")], 0)
         refused("share the tag prox-main-1", lambda: check_outbounds(d))
