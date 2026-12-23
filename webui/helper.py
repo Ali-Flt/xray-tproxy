@@ -47,9 +47,11 @@ def systemctl(*args):
 
 
 def show(unit, *props):
-    out = run("systemctl", "show", "--timestamp=unix", "-p", ",".join(props), unit).stdout
+    done = run("systemctl", "show", "-p", ",".join(props), unit)
+    if done.returncode:     # an empty answer would read as "off"
+        raise Refusal("systemctl show failed. See the logs.")
     found = dict.fromkeys(props, "")
-    for line in out.splitlines():
+    for line in done.stdout.splitlines():
         name, _, value = line.partition("=")
         if name in found:       # a timer has one line for each of its triggers
             found[name] += ("\n" if found[name] else "") + value
@@ -73,13 +75,18 @@ def clock(seconds):
 
 
 def stamp(prop):
-    return clock(int(prop[1:])) if prop.startswith("@") else ""
+    """A unit's monotonic time, which every systemd gives as a plain number."""
+    if not prop.isdigit() or prop == "0":
+        return ""
+    return clock(time.time() - time.monotonic() + int(prop) / 1e6)
 
 
 def journal(unit, lines):
-    out = run("journalctl", "-u", unit, "-n", str(lines), "-o", "json", "--no-pager").stdout
+    done = run("journalctl", "-u", unit, "-n", str(lines), "-o", "json", "--no-pager")
+    if done.returncode:
+        raise Refusal("journalctl failed, so the log of %s is unread." % unit)
     entries = []
-    for raw in out.splitlines():
+    for raw in done.stdout.splitlines():
         e = json.loads(raw)
         message = e.get("MESSAGE") or ""
         if isinstance(message, list):       # journalctl's form for unprintable bytes
@@ -166,26 +173,30 @@ def next_timer():
 
 def status():
     on = is_on()
-    x = show(XRAY, "ActiveState", "ActiveEnterTimestamp", "InactiveEnterTimestamp")
-    n = show(NFT, "ActiveState", "ActiveEnterTimestamp")
+    x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic", "InactiveEnterTimestampMonotonic")
+    n = show(NFT, "ActiveState", "ActiveEnterTimestampMonotonic")
     t = show(TIMER, "ActiveState", "TimersMonotonic")
     r = show(REFRESH, "ActiveState", "Environment")
     running = r["ActiveState"] == "activating"
-    dead = on and x["ActiveState"] != "active"
+    # A refresh restarts xray: only a unit that has come to rest is a fault.
+    dead = on and x["ActiveState"] in ("failed", "inactive")
+    passing = ("activating", "deactivating")
 
     if x["ActiveState"] == "active":
-        xray = ("ok", "Running since " + stamp(x["ActiveEnterTimestamp"]))
+        xray = ("ok", "Running since " + stamp(x["ActiveEnterTimestampMonotonic"]))
     elif x["ActiveState"] == "failed":
-        xray = ("bad", "Failed at " + stamp(x["InactiveEnterTimestamp"]))
-    elif x["ActiveState"] == "activating":
-        xray = ("bad", "Starting again")
+        xray = ("bad", "Failed at " + stamp(x["InactiveEnterTimestampMonotonic"]))
+    elif x["ActiveState"] in passing:
+        xray = ("idle", "Starting")
     else:
         xray = ("bad", "Stopped") if on else ("idle", "Off")
 
     if n["ActiveState"] == "active":
-        capture = ("ok", "Loaded since " + stamp(n["ActiveEnterTimestamp"]))
+        capture = ("ok", "Loaded since " + stamp(n["ActiveEnterTimestampMonotonic"]))
     elif not on:
         capture = ("idle", "Off")
+    elif x["ActiveState"] in passing or n["ActiveState"] in passing:
+        capture = ("idle", "Loading")
     else:
         capture = ("idle", "Unloaded by itself") if x["ActiveState"] == "failed" else ("bad", "Not loaded")
 
@@ -349,6 +360,8 @@ with open(box + "/calls", "a") as f:
     f.write(" ".join([name, *args]) + "\\n")
 with open(box + "/state") as f:
     st = json.load(f)
+if name in st.get("fails", []):
+    sys.exit(1)
 def save():
     with open(box + "/state", "w") as f:
         json.dump(st, f)
@@ -359,7 +372,7 @@ if name == "systemctl":
         u = st["units"].setdefault(unit, {})
         known = {"ActiveState": u.get("active", "inactive"),
                  "UnitFileState": "enabled" if u.get("enabled") else "disabled",
-                 "ActiveEnterTimestamp": "@1798000000", "InactiveEnterTimestamp": "@1798000000",
+                 "ActiveEnterTimestampMonotonic": "1000000", "InactiveEnterTimestampMonotonic": "1000000",
                  "Environment": "XRAY_LOCATION_ASSET=/usr/share/xray" if unit == "xray.service" else "",
                  "TimersMonotonic": "{ OnUnitInactiveUSec=30min ; next_elapse=0 }\\n"
                                     "TimersMonotonic={ OnBootUSec=5min ; next_elapse=1h }"}
@@ -507,6 +520,24 @@ def selftest():
         assert reply["dead"] and reply["units"][0]["state"] == "bad", reply
         assert reply["units"][1]["text"] == "Unloaded by itself", reply
         ok("an xray that does not start is reported, not passed off as on")
+
+        # A refresh restarts xray, more than once, and that is not a fault.
+        for passing in ("activating", "deactivating"):
+            state(units={XRAY: {"active": passing, "enabled": True},
+                         NFT: {"active": "inactive", "enabled": True}})
+            reply = ask({"op": "status"})
+            assert not reply["dead"], (passing, reply)
+            assert [(u["state"], u["text"]) for u in reply["units"][:2]] == [
+                ("idle", "Starting"), ("idle", "Loading")], (passing, reply)
+        ok("an xray on its way up or down is not reported as broken")
+
+        for tool in ("systemctl", "journalctl"):
+            state(units=on_units(), loaded=True, fails=[tool])
+            reply = ask({"op": "status"})
+            assert not reply["ok"] and tool in reply["error"], (tool, reply)
+        state(units=on_units(), loaded=True, fails=["systemctl"])
+        assert not ask({"op": "off"})["ok"] and not any(" disable " in c for c in calls()), calls()
+        ok("a systemctl or journalctl that fails is an error, not a proxy that is off")
 
         state(units=on_units(), loaded=True, stuck=True)
         reply = ask({"op": "off"})

@@ -41,7 +41,8 @@ To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, 
 `install.sh` starts a page on port 2081 of every address the router has, over HTTPS.
 It prints the address, a password and the certificate's fingerprint.
 The password is printed only once.
-The router makes its own certificate, so each browser warns once.
+The router makes its own certificate, so a browser warns the first time.
+Some browsers, such as Chrome, ask again after a while, and the fingerprint should be the same each time.
 Compare the fingerprint it shows with the printed one, then accept it.
 
 The page can:
@@ -49,6 +50,9 @@ The page can:
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
+
+A log is shown as the journal holds it, and xray's errors can quote a user ID or a key.
+Treat a downloaded log as a secret.
 
 Off stops the schedule and a running refresh, then removes the capture and stops xray.
 On tests the configuration first, and changes nothing if xray refuses it.

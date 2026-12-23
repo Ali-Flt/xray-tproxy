@@ -42,7 +42,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
-- The helper takes only the requests it names, checks every value and never takes a command or a path. It must not pass on xray's own error text.
+- The helper takes only the requests it names, checks every value and never takes a command or a path. No reply may carry xray's own error text, except the log request, which returns the lines of the unit's journal as they are.
 - The page must not start with, stop with or depend on `xray.service`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.

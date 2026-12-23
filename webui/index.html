@@ -144,7 +144,9 @@ async function api(path, body) {
   return answer;
 }
 
-function say(text, bad) {
+// "from" names the poll that failed, so that its next success takes the note down.
+function say(text, bad, from) {
+  S.noteFrom = from;
   const m = $("#msg");
   m.hidden = !text;
   m.textContent = text || "";
@@ -162,10 +164,12 @@ async function load() {
   if (s.ok) {
     S.status = s;
     $("#login").hidden = true;
+    $("#loginerr").hidden = true;
     $("#app").hidden = false;
+    if (S.noteFrom === "status") say();
     draw();
   } else if (!$("#app").hidden) {
-    say(s.error, true);
+    say(s.error, true, "status");
   } else if (s.error !== "Sign in first.") {
     signedOut();
     $("#loginerr").textContent = s.error;
@@ -175,15 +179,18 @@ async function load() {
 
 async function loadLog() {
   const unit = S.unit, answer = await api("/api/log?unit=" + unit);
-  if (answer.ok && unit === S.unit) { S.lines = answer.lines; drawLog(true); }
-  else if (!answer.ok && !$("#app").hidden) say(answer.error, true);
+  if (answer.ok && unit === S.unit) {
+    S.lines = answer.lines;
+    if (S.noteFrom === "log") say();
+    drawLog(true);
+  } else if (!answer.ok && !$("#app").hidden) say(answer.error, true, "log");
 }
 
 function track(s) {
   const box = $("#track");
   box.hidden = !s.mode;
   if (!s.mode) return;
-  const w = Math.max(300, $("#overview").clientWidth), narrow = w < 560, up = s.on && !s.dead, all = s.mode === "all";
+  const w = Math.max(300, $("#overview").clientWidth), narrow = w < 560, up = s.on && ["xray", "xray-nftables"].every(name => s.units.some(u => u.unit === name && u.state === "ok")), all = s.mode === "all";
   const h = narrow ? 150 : 158, yM = h / 2 + 6, yU = narrow ? 42 : 44, yD = h - 28, x0 = 12;
   const xJ = narrow ? w * .27 : w * .3, xR = w - (narrow ? 16 : 24), xE = narrow ? w * .77 : w * .84;
   const proxy = up ? "var(--px)" : "var(--idle)", direct = !up || !all ? "var(--dr)" : "var(--idle)";
