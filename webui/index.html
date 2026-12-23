@@ -960,9 +960,9 @@ async function applyChanges() {
 // The old port stays open until the page has loaded on the new one.
 function movePort(port) {
   const url = `https://${location.hostname}:${port}/`;
-  say("", false, "", "The page moves to port " + port + ".");
-  $("#msg").append(el("a", {href: url, textContent: "Open " + url}),
-    " if it does not open by itself. Your browser may ask about the certificate again.");
+  say("Your browser may ask about the certificate again. If it does not open by itself: ", false, "",
+    "The page moves to port " + port + ".");
+  $("#msg").append(el("a", {href: url, textContent: url}));
   setTimeout(() => { location.href = url; }, 2000);
 }
 
