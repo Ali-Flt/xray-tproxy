@@ -358,7 +358,7 @@ def parse_trojan(uri, tag):
         "tag": tag,
         "protocol": "trojan",
         "settings": {
-            "address": host, "port": int(port) if port else 443,
+            "address": host.strip("[]"), "port": int(port) if port else 443,
             "password": password,
         },
         "streamSettings": stream(
@@ -1621,6 +1621,7 @@ def _selftest():
         "vless://uid@[2001:db8::1]:443?security=tls&sni=h.com#v6",
         "trojan://p%40ss@ex.com:443?type=ws&security=tls&sni=h.com&path=%2Fp#n",
         "trojan://ZcV1AKzS1KPuLXOvW3RXr+HFldso5hZoaMpZ/qbeEW4=@1.2.3.4:2053?security=tls&fp=chrome#DE",
+        "trojan://p@[2001:db8::1]:443#v6",
         "vmess://" + raw,
         sip,
         f"ss://2022-blake3-aes-256-gcm:{k1}:{k2}@s.com:8388#keys",
