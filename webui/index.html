@@ -295,6 +295,7 @@ async function load() {
   } else if (s.error !== "Sign in first.") {
     signedOut();
     $("#loginerr").textContent = s.error;
+    $("#loginerr").className = "err";
     $("#loginerr").hidden = false;
   }
 }
@@ -419,7 +420,7 @@ function subscriptionRows() {
     remove.setAttribute("aria-label", "Remove " + name);
     const changed = !was || was.on !== sub.on || was.url !== sub.url;
     return el("div", {className: "fld" + (changed ? " ch" : "")}, el("label", {textContent: name}),
-      el("div", {className: "v"}, sw, remove), el("div", {className: "h", textContent: sub.url}));
+      el("div", {className: "h", textContent: sub.url}), el("div", {className: "v"}, sw, remove));
   });
   const form = el("form", {className: "add", id: "addsub"},
     el("input", {id: "subname", placeholder: "Name", ariaLabel: "Subscription name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
@@ -443,8 +444,8 @@ function deviceRows() {
   const rows = data.devices.map(dev => {
     const v = el("div", {className: "v"});
     if (dev.name) v.append(button("Show QR code", {qr: dev.name}), button("Remove", {unwg: dev.name}, {className: "q", disabled: busy}));
-    const row = el("div", {className: "fld"}, el("label", {textContent: dev.name || "Added by hand"}), v,
-      el("div", {className: "h", textContent: dev.ip}));
+    const row = el("div", {className: "fld"}, el("label", {textContent: dev.name || "Added by hand"}),
+      el("div", {className: "h", textContent: dev.ip}), v);
     if (S.qr && S.qr.name === dev.name) {
       const img = el("img", {className: "qr", alt: "QR code for " + dev.name,
         src: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(S.qr.svg)});
@@ -546,6 +547,7 @@ async function changePassword() {
   if (!answer.ok) return formSay("#pwerr", answer.error + (answer.wait ? " Try again later." : ""));
   signedOut();
   $("#loginerr").textContent = "Password changed. Sign in with the new one.";
+  $("#loginerr").className = "m";
   $("#loginerr").hidden = false;
 }
 
@@ -1117,6 +1119,7 @@ $("#login").onsubmit = async e => {
   const answer = await api("/api/login", {password: $("#password").value});
   button.disabled = false;
   error.hidden = answer.ok;
+  error.className = "err";
   if (answer.ok) { $("#password").value = ""; say(); await load(); return; }
   const minutes = Math.ceil((answer.wait || 0) / 60);
   error.textContent = answer.error + (answer.wait ? ` Try again in ${minutes === 1 ? "1 minute" : minutes + " minutes"}.` : "");
