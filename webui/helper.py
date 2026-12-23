@@ -1442,10 +1442,11 @@ def selftest():
 
         # bug: on a router without Docker the helper crashed after saving
         os.rename(box + "/bin/docker", box + "/docker.kept")
-        with open(box + "/bin/docker", "w") as f:       # fails to start, as a missing one does
-            f.write("#!/nonexistent\n")
-        os.chmod(box + "/bin/docker", 0o755)
+        os.makedirs(box + "/py")                        # for the stubs' own python3
+        os.symlink(sys.executable, box + "/py/python3")
+        path, os.environ["PATH"] = os.environ["PATH"], box + "/bin:" + box + "/py"   # no real docker
         reply = apply_settings(tint="900")
+        os.environ["PATH"] = path
         assert reply["ok"] and "did not restart" in reply["note"], reply
         os.replace(box + "/docker.kept", box + "/bin/docker")
         ok("without Docker the settings are saved and the page says the container did not restart")
