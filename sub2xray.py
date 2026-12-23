@@ -11,6 +11,8 @@
 `init` writes the config you then hand-edit and rarely touch; `pool` rewrites
 node files every refresh, and in 10-routing.json only the dns-nodes names, which
 `names` also brings up to date. Conflating them is how a subscription refresh silently reverts your routing.
+`pool` leaves out the proxies the web page turned off, which wait in
+disabled.json beside the confdir.
 `export` is the way back out, and owns no state of its own: it rebuilds each
 URI from the outbound, so after `alive.sh --prune` it prints what survived.
 
@@ -26,9 +28,11 @@ one full of dead nodes.
 """
 import argparse
 import base64
+import hashlib
 import io
 import glob
 import ipaddress
+import itertools
 import json
 import os
 import random
@@ -111,6 +115,9 @@ ROUTING = "10-routing.json"      # sub2xray init
 # this one and never rewrites it - otherwise the edit-then-apply flow would
 # reset the very list it is applying. Not .json, because -confdir would then
 # try to parse it as config.
+MANUAL = "60-manual.json"        # your own proxies; never pruned or published
+MANUAL_PREFIX = TAG_PREFIX + "-manual-"
+DISABLED = "disabled.json"       # proxies turned off, beside the confdir
 DOMAINS = "domains.txt"          # yours to edit; seeded if missing
 # The DNS server that looks the proxies' own names up directly when everything
 # goes through the proxies; without it those lookups wait for a proxy.
@@ -807,11 +814,14 @@ def node_id(ob):
     disappearing upstream renumbers everything after it.
     """
     st = server_settings(ob)
-    if ob["protocol"] == "hysteria":
-        secret = ob["streamSettings"]["hysteriaSettings"]["auth"]
-    else:
-        secret = st.get("id") or st.get("password", "")
-    return f"{st['address']}:{st['port']}:{secret}"
+    secret = (ob.get("streamSettings", {}).get("hysteriaSettings", {}).get("auth")
+              or st.get("id") or st.get("password") or st.get("pass", ""))
+    return f"{st.get('address')}:{st.get('port')}:{secret}"
+
+
+def proxy_key(ob):
+    """node_id for a web page: the same proxy keeps it, and it shows no credential."""
+    return hashlib.sha256(node_id(ob).encode()).hexdigest()[:16]
 
 
 def config_id(ob):
@@ -1122,6 +1132,270 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
 # Shared by init, pool and the web page's helper. The last two edit
 # 10-routing.json value by value, so that hand edits stay.
 
+def disabled_path(outdir):
+    return os.path.join(os.path.dirname(os.path.abspath(outdir)), DISABLED)
+
+
+def read_disabled(path):
+    """[{"from": pool name, "" for your own, "outbound": {...}}]"""
+    try:
+        with open(path) as f:
+            return json.load(f)["proxies"]
+    except FileNotFoundError:
+        return []
+
+
+def free_tags(prefix, taken):
+    """<prefix>-1, -2, ... without the ones that are taken."""
+    return (tag for tag in (f"{prefix}-{n}" for n in itertools.count(1)) if tag not in taken)
+
+
+def leave_out(outbounds, pool, disabled):
+    """A fetched pool without the proxies that are turned off.
+
+    Their tags stay reserved, so each can come back under its own name.
+    """
+    off = {node_id(entry["outbound"]) for entry in disabled}
+    kept = [ob for ob in outbounds if node_id(ob) not in off]
+    return kept, len(outbounds) - len(kept)
+
+
+def retag(outbounds, pool, disabled):
+    tags = free_tags(f"{TAG_PREFIX}-{pool}", {e["outbound"].get("tag") for e in disabled})
+    for ob, tag in zip(outbounds, tags):
+        ob["tag"] = tag
+
+
+def proxy_files(outdir):
+    """(pool name, "" for your own, path) of each file whose proxies the page switches."""
+    found = []
+    for path in sorted(glob.glob(os.path.join(outdir, "*.json"))):
+        name = os.path.basename(path)
+        pool = re.fullmatch(r"50-pool-(.+)-\d+\.json", name)
+        if pool or name == MANUAL:
+            found.append((pool.group(1) if pool else "", path))
+    return found
+
+
+def read_conf(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def is_proxy(ob):
+    return ob.get("tag", "").startswith(TAG_PREFIX)
+
+
+def proxy_entries(outdir, disabled):
+    """(pool name, outbound, on) of every proxy, the ones turned off included."""
+    entries = [(origin, ob, True) for origin, path in proxy_files(outdir)
+               for ob in read_conf(path).get("outbounds", []) if is_proxy(ob)]
+    return entries + [(e["from"], e["outbound"], False) for e in read_disabled(disabled)]
+
+
+def own_name(tag):
+    """What a proxy is called: its tag without the prefix."""
+    prefix = MANUAL_PREFIX if tag.startswith(MANUAL_PREFIX) else TAG_PREFIX + "-"
+    return tag[len(prefix):] if tag.startswith(prefix) else tag
+
+
+PROTOCOLS = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan",
+             "shadowsocks": "Shadowsocks", "hysteria": "Hysteria2"}
+
+
+def describe(ob):
+    """What a proxy is and where it is, without its credential."""
+    st, protocol = server_settings(ob), ob.get("protocol", "")
+    address = st.get("address")
+    return {"proto": PROTOCOLS.get(protocol, protocol),
+            "addr": _hostport(address, st.get("port")) if address else ""}
+
+
+def outbound_from_link(link):
+    """One link as an outbound, and the name the link gives it."""
+    link = link.strip()
+    scheme = link.split("://", 1)[0].lower() if "://" in link else ""
+    if not scheme or any(c.isspace() for c in link.split("#", 1)[0]):
+        raise Refusal("This is not one link. It should start with vless, vmess, trojan, ss or hysteria2.")
+    try:
+        ob = parse(link, "")
+        name = unquote(link.partition("#")[2])
+        if ob and scheme == "vmess":
+            name = json.loads(b64d(link[len("vmess://"):].split("#", 1)[0])).get("ps") or name
+    except Refusal as e:
+        raise Refusal(f"The link is refused: {e}.")
+    except Exception:       # its words may quote the link, credentials included
+        raise Refusal("The link could not be read.")
+    if not ob:
+        raise Refusal(f"xray has no {scheme} proxy.")
+    return ob, str(name)
+
+
+def outbound_from_json(text):
+    """One xray outbound as JSON, in the flat form, and its tag as its name."""
+    try:
+        ob = json.loads(text)
+    except ValueError:
+        raise Refusal("This is not valid JSON.")
+    if not isinstance(ob, dict) or not isinstance(ob.get("protocol"), str):
+        raise Refusal("The JSON has no protocol. Paste one outbound.")
+    try:
+        name = str(ob.pop("tag", ""))
+        settings = ob["settings"]
+        nested = settings.pop("vnext", None) or settings.pop("servers", None)
+        if nested:          # the form current xray refuses
+            users = nested[0].pop("users", [{}])
+            if len(nested) != 1 or len(users) != 1:
+                raise Refusal("The JSON has several servers or users. Add one proxy at a time.")
+            settings.update(nested[0], **users[0])
+        if not (isinstance(settings.get("address"), str) and settings["address"]
+                and type(settings.get("port")) is int):
+            raise Refusal("The JSON has no server address and port.")
+        stream_settings = ob.setdefault("streamSettings", {})
+        stream_settings.setdefault("sockopt", {}).update(SOCKOPT)
+        xhttp = stream_settings.get("xhttpSettings") or stream_settings.get("splithttpSettings")
+        if xhttp and xhttp.get("host"):
+            url_host(xhttp["host"])
+    except Refusal as e:
+        raise e if str(e).startswith("The JSON") else Refusal(f"The JSON is refused: {e}.")
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        raise Refusal("The JSON is not an outbound this page can read. It needs settings with "
+                      "a server address and port.")
+    return ob, name
+
+
+def new_proxy(form, text, name, xray):
+    """What a link or JSON adds, as (name, outbound tagged with it), if xray takes it."""
+    ob, given = outbound_from_link(text) if form == "link" else outbound_from_json(text)
+    address = str(server_settings(ob)["address"])
+    host = address.split(".")[0] if re.search("[a-z]", address, re.I) else address
+    for wanted in (name, given, host, "proxy"):
+        clean = re.sub(r"[^A-Za-z0-9_-]+", "-", wanted).strip("-")[:24]
+        if clean:
+            break
+    ob = {"tag": MANUAL_PREFIX + clean, **{k: v for k, v in ob.items() if k != "tag"}}
+    if refused_by_xray(xray, [(None, ob)]):
+        raise Refusal("xray does not accept this proxy. Check its ID or key, and its other values.")
+    return clean, ob
+
+
+def own_proxy(outdir, disabled, tag):
+    for origin, ob, _ in proxy_entries(outdir, disabled):
+        if not origin and ob["tag"] == tag:
+            return ob
+    raise Refusal("That proxy is no longer there.")
+
+
+def proxy_forms(ob):
+    """An outbound as the text to edit: JSON, and a link if one says all of it."""
+    ob = {k: v for k, v in ob.items() if k != "tag"}
+    try:
+        link = to_uri(ob)
+        if link and {k: v for k, v in parse(link, "").items() if k != "tag"} != ob:
+            link = None
+    except Exception:
+        link = None
+    return {"link": link or "", "json": json.dumps(ob, indent=2)}
+
+
+def write_outbounds(path, conf):
+    """A proxy file with its outbounds changed, removed when nothing is left in it."""
+    there = os.path.exists(path)
+    if not conf.get("outbounds") and set(conf) <= {"outbounds"}:
+        if there:
+            os.remove(path)
+        return
+    if there and read_conf(path) == conf:     # keep the way you wrote it
+        return
+    with open(path, "w") as f:
+        f.write(json_text(conf))
+
+
+def change_proxies(outdir, disabled, put, drop, switch, xray):
+    """Edit a copy of the confdir and of disabled.json.
+
+    drop lists tags of your own proxies, switch lists {"id", "on"}, and put
+    lists {"tag", "name", "form", "text"}, with an empty tag for a new one.
+    """
+    files = {path: [origin, read_conf(path)] for origin, path in proxy_files(outdir)}
+    off = read_disabled(disabled)
+
+    def outbounds(path):
+        return files[path][1].setdefault("outbounds", [])
+
+    def confdir_tags():
+        tags = {ob.get("tag") for path in files for ob in outbounds(path)}
+        for path in glob.glob(os.path.join(outdir, "*.json")):
+            if path not in files:
+                tags.update(ob.get("tag") for ob in read_conf(path).get("outbounds", []))
+        return tags
+
+    def add(origin, ob):
+        """Into your own file, or into the first file of its subscription."""
+        for path, (found, _) in sorted(files.items()):
+            if found == origin:
+                return outbounds(path).append(ob)
+        path = os.path.join(outdir, MANUAL if not origin else f"50-pool-{origin}-01.json")
+        files[path] = [origin, {"outbounds": [ob]}]
+
+    for path, (origin, _) in files.items():
+        if not origin:
+            outbounds(path)[:] = [ob for ob in outbounds(path) if ob.get("tag") not in drop]
+    off = [e for e in off if e["from"] or e["outbound"]["tag"] not in drop]
+
+    for change in switch:
+        key, on = change["id"], change["on"]
+        here = [ob for path in files for ob in outbounds(path) if is_proxy(ob)]
+        if key not in {proxy_key(ob) for ob in here + [e["outbound"] for e in off]}:
+            raise Refusal("A proxy you switched is no longer there. A refresh may have replaced it.")
+        if on:
+            back = [e for e in off if proxy_key(e["outbound"]) == key]
+            off = [e for e in off if e not in back]
+            for entry in back:
+                ob = entry["outbound"]
+                taken = confdir_tags()
+                if ob["tag"] in taken:      # its number went to another proxy meanwhile
+                    ob["tag"] = next(free_tags(ob["tag"].rsplit("-", 1)[0],
+                                               taken | {e["outbound"]["tag"] for e in off}))
+                add(entry["from"], ob)
+        else:
+            for path, (origin, _) in files.items():
+                moved = [ob for ob in outbounds(path) if is_proxy(ob) and proxy_key(ob) == key]
+                outbounds(path)[:] = [ob for ob in outbounds(path) if ob not in moved]
+                off += [{"from": origin, "outbound": ob} for ob in moved]
+
+    for item in put:
+        name, ob = new_proxy(item["form"], item["text"], item["name"], xray)
+        if not item["tag"]:
+            if ob["tag"] in confdir_tags() | {e["outbound"]["tag"] for e in off}:
+                raise Refusal(f"You already have a proxy named {name}.")
+            add("", ob)
+            continue
+        ob["tag"] = item["tag"]
+        for path, (origin, _) in files.items():
+            for i, old in enumerate(outbounds(path)):
+                if not origin and old.get("tag") == item["tag"]:
+                    outbounds(path)[i] = ob
+                    break
+            else:
+                continue
+            break
+        else:
+            for entry in off:
+                if not entry["from"] and entry["outbound"]["tag"] == item["tag"]:
+                    entry["outbound"] = ob
+                    break
+            else:
+                raise Refusal("The proxy you edited is no longer there.")
+
+    for path, (_, conf) in files.items():
+        write_outbounds(path, conf)
+    if off or os.path.exists(disabled):
+        with open(disabled, "w") as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(json_text({"proxies": off}))
+
+
 def only(found, what):
     if len(found) != 1:
         raise Refusal(f"{ROUTING} has {'no' if not found else 'more than one'} "
@@ -1217,15 +1491,22 @@ def subscriptions_path(outdir):
         os.path.dirname(os.path.abspath(outdir)), "subscriptions.txt")
 
 
-def replace_file(path, text):
-    """Swap a file's content in one step, keeping its owner and mode."""
-    old = os.stat(path)
+def replace_file(path, text, mode=None):
+    """Swap a file's content in one step, keeping its owner and mode. With a
+    mode, a file that is not there is made, owned as its folder is."""
+    try:
+        old = os.stat(path)
+        mode = old.st_mode & 0o7777
+    except FileNotFoundError:
+        if mode is None:
+            raise
+        old = os.stat(os.path.dirname(path) or ".")
     # Root writes in a folder xray owns: the name must be unguessable, or a
     # planted symlink is followed. Not *.json, so -confdir never reads it.
     fd, new = tempfile.mkstemp(".new", os.path.basename(path) + ".", os.path.dirname(path) or ".")
     try:
         with open(fd, "w") as f:
-            os.fchmod(fd, old.st_mode & 0o7777)
+            os.fchmod(fd, mode)
             if (old.st_uid, old.st_gid) != (os.geteuid(), os.getegid()):
                 os.fchown(fd, old.st_uid, old.st_gid)
             f.write(text)
@@ -1393,7 +1674,7 @@ def write_pool(outdir, pool, outbounds, size):
     """
     for stale in glob.glob(os.path.join(outdir, f"50-pool-{pool}-*.json")):
         os.remove(stale)
-    step = size if size > 0 else len(outbounds)
+    step = size if size > 0 else max(1, len(outbounds))
     chunks = [outbounds[i:i + step] for i in range(0, len(outbounds), step)]
     for n, chunk in enumerate(chunks, 1):
         # zero-padded: -confdir reads in name order, where "10" sorts before "2"
@@ -2241,6 +2522,7 @@ def _selftest():
             == ["domain:kept.example"]
 
     _selftest_switch()
+    _selftest_off()
 
     # ---- export reads the confdir, which is what a prune leaves behind ---
     with tempfile.TemporaryDirectory() as d:
@@ -2404,6 +2686,40 @@ def _selftest_switch():
         refused("No proxy would be left on", lambda: check_outbounds(d))
 
 
+def _selftest_off():
+    """The web page's proxies, as asked for: one turned off stays off after a
+    refresh, and a link or JSON gives a proxy and a name."""
+    link = "vmess://" + base64.b64encode(json.dumps(
+        {"add": "vm.example", "port": "443", "id": "u", "ps": "Oslo 1", "tls": "tls"}).encode()).decode()
+    ob, given = outbound_from_link(link)
+    assert (ob["protocol"], given) == ("vmess", "Oslo 1"), (ob, given)
+    assert outbound_from_link("trojan://pw@t.example:443#My%20home")[1] == "My home"
+    for bad in ("trojan://pw@a.example:443 trojan://pw@b.example:443", "ss://broken"):
+        try:
+            outbound_from_link(bad)
+        except Refusal as e:
+            assert "pw" not in str(e) and "broken" not in str(e), str(e)
+        else:
+            raise AssertionError("taken: " + bad)
+
+    links = "".join(f"trojan://pw{n}@n{n}.example:443\n" for n in range(1, 5))
+    with tempfile.TemporaryDirectory() as box:
+        d = box + "/conf"
+        os.mkdir(d)
+        with open(box + "/disabled.json", "w") as f:
+            json.dump({"proxies": [{"from": "main", "outbound": parse(
+                "trojan://pw2@n2.example:443", "prox-main-2")}]}, f)
+        env = dict(os.environ, PATH="/nonexistent", REFRESH_SUBS=box + "/none")
+        for args in (["init"], ["pool", "--name", "main", "--limit", "3"]):
+            subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
+                           input=links, env=env, capture_output=True, text=True, check=True)
+        with open(d + "/50-pool-main-01.json") as f:
+            kept = json.load(f)["outbounds"]
+    # three places for the three that are on, and the number of the one that is off stays free
+    assert sorted(o["settings"]["address"] for o in kept) == ["n1.example", "n3.example", "n4.example"], kept
+    assert [o["tag"] for o in kept] == ["prox-main-1", "prox-main-3", "prox-main-4"], kept
+
+
 def _selftest_xray(xray):
     """Hand a real xray one confdir with every link type this file writes."""
     uid, key = str(uuid.UUID(int=1)), base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
@@ -2521,6 +2837,9 @@ if __name__ == "__main__":
     p_pool = sub.add_parser("pool", help="write node files for one subscription")
     p_pool.add_argument("source", nargs="?", help="subscription file; omit for stdin")
     p_pool.add_argument("--name", default="main", help="pool name, namespaces the tags")
+    p_pool.add_argument("--disabled", default=None, metavar="PATH",
+                        help=f"proxies turned off on the web page, left out "
+                             f"(default: {DISABLED} beside the confdir)")
     p_pool.add_argument("--size", type=int, default=0, metavar="N",
                         help="nodes per file; 0 (default) puts them all in one")
     p_pool.add_argument("--limit", type=int, default=0, metavar="N",
@@ -2608,6 +2927,11 @@ if __name__ == "__main__":
             print("note: no xray in PATH, so links it would refuse are not "
                   "skipped", file=sys.stderr)
         outbounds = build(src, args.name, xray)["outbounds"]
+        # Before --limit, so a proxy that is off takes none of its places.
+        disabled = read_disabled(args.disabled or disabled_path(args.outdir))
+        outbounds, left = leave_out(outbounds, args.name, disabled)
+        if left:
+            print(f"left out {left} node(s) that are turned off", file=sys.stderr)
         # Named, not silent. Dropping most of a subscription without a word is
         # the same failure as a subscription that silently halves.
         if 0 < args.limit < len(outbounds):
@@ -2615,6 +2939,7 @@ if __name__ == "__main__":
                   f"pool '{args.name}', picked at random; the rest are not "
                   f"written this cycle", file=sys.stderr)
         outbounds = pick(outbounds, args.limit)
+        retag(outbounds, args.name, disabled)
         n = write_pool(args.outdir, args.name, outbounds, args.size)
         print(f"{len(outbounds)} nodes in pool '{args.name}' across {n} file(s)",
               file=sys.stderr)

@@ -1,7 +1,7 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
-A web page on the router turns it on and off, chooses what goes through the pool and shows what it is doing.
+A web page on the router turns it on and off, manages the proxies, chooses what goes through them and shows what it is doing.
 
 ## Setup
 
@@ -32,7 +32,7 @@ docker compose up -d
 
 **Add the bot before starting it.** For a channel that means *Manage channel -> Administrators -> Add admin*, leaving "Post Messages" on: a channel accepts posts only from admins, so a bot that is merely subscribed cannot publish. A group only needs the bot as a member. The id is resolved once at startup and the container exits with the reason if it cannot be.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page and its account, keeping your confdir, the published list and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page and its account, keeping your confdir, the published list, the proxies you turned off and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -49,12 +49,34 @@ The page can:
 
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
+- add your own proxies from a link or from JSON, edit and remove them
+- turn any proxy off and on, your own and the subscriptions'
+- copy the published list, as links or as one block
 - switch between sending only the listed sites through the proxies and sending everything
 - add sites to the list and remove them
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
 
 A log is shown unredacted, and xray's errors can quote a user ID or a key.
 Treat a downloaded log as a secret.
+
+### Proxies
+
+**Add proxy** takes one link (`vless`, `vmess`, `trojan`, `ss` or `hysteria2`) or one xray outbound as JSON.
+Your own proxies are kept in `60-manual.json`, tagged `prox-manual-<name>`, so the balancer picks among them too.
+A refresh never changes or removes them, and they are not published, so Telegram does not get them.
+The page sets the tag and the mark the capture needs.
+JSON with `vnext` or `servers` is stored in the flat form that current xray requires.
+
+A proxy you turn off moves, whole, to `/etc/xray/disabled.json`, which only root reads.
+`sub2xray.py pool`, and so every refresh, leaves out each entry with the same server and credential, before `REFRESH_LIMIT` applies.
+Turned on again, it goes back at once.
+The published list still holds it until the next refresh.
+If every subscription proxy is off, a refresh tests and publishes nothing, and the published list stays as it was.
+
+**Failing since** means xray's own test of that proxy failed in the last hour and since xray last started.
+**No failure seen** means only that: it is not proof that the proxy answered.
+
+The page refuses a link or JSON that xray does not accept, a name already in use, and turning off the last proxy.
 
 ### Routing switch and listed sites
 
@@ -69,7 +91,7 @@ The list is `domains.txt`; the page keeps its comments.
 The page edits `10-routing.json` value by value, so other hand edits stay.
 The files in the confdir must be plain JSON, without comments.
 
-Changes wait at the bottom of the page until you press **Test and apply**.
+Changes to proxies, sites and the switch wait at the bottom of the page until you press **Test and apply**.
 The page tests them on a copy first, and refuses a bad one with a reason, changing nothing.
 Then it restarts xray, so open connections drop for a few seconds.
 If xray does not start listening, the old files are put back.
@@ -99,7 +121,7 @@ The page runs as the account `xray-ui`, which has no rights.
 Whatever needs root it asks of `webui/helper.py`, which knows a short fixed list of requests.
 
 The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh` again after `git pull`.
-A proxy you turned off on the page stays off through that.
+A proxy you turned off with the page's switch stays off through that, and so does the whole proxy.
 The number of days and the paths of your own certificate and key (`cert`, `key`) are in `/etc/xray/ui/ui.json`.
 Restart `xray-ui` after editing it.
 The account `xray-ui` must be able to read both files.
@@ -141,7 +163,9 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/00-inbounds.json` | `sub2xray init` | tproxy door, socks/http port, `log` |
 | `/etc/xray/conf/10-routing.json` | `sub2xray init`; then `pool`, `refresh.sh` and the web page | dns, outbounds, observatory, balancer, rules |
 | `/etc/xray/conf/05-wireguard.json` | `wg-peer` | wireguard inbound: server key + peers |
-| `/etc/xray/conf/50-pool-<name>-NN.json` | `sub2xray pool` | one subscription's outbounds, chunked |
+| `/etc/xray/conf/50-pool-<name>-NN.json` | `sub2xray pool`, and the web page | one subscription's outbounds, chunked |
+| `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
+| `/etc/xray/disabled.json` | the web page | the proxies you turned off |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
 | `/etc/xray/subscriptions.txt` | **you** | `<pool-name> <url>` per line |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
@@ -215,6 +239,8 @@ The web page and every refresh keep that edit; `init --force` does not.
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
 **Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` lists more sources, with the overlap between them measured.
+
+**`pool` leaves out the proxies turned off on the web page.** `--disabled` names the file; by default it is `disabled.json` beside the confdir.
 
 **`pool` and `export` drop repeated entries**, keyed on the whole outbound bar its tag - so one server offered over two transports stays two entries. Both say how many collapsed, which is why a settled pool of 13 can publish 5.
 

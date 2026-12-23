@@ -7,8 +7,11 @@ It knows a fixed list of requests and takes no command and no path from any.
   helper.py             answer the request on stdin
   helper.py selftest    stubbed systemctl, nft, ip, ss, journalctl and xray
 """
+import base64
+import contextlib
 import fcntl
 import glob
+import io
 import json
 import os
 import re
@@ -31,6 +34,10 @@ CONFDIR = ROOT + "/etc/xray/conf"
 SUBS = ROOT + "/etc/xray/subscriptions.txt"
 CONFLOCK = ROOT + "/run/xray-conf.lock"     # shared with refresh.sh
 CAPTURE = ROOT + "/etc/xray/capture.nft"
+DISABLED = ROOT + "/etc/xray/disabled.json"         # proxies turned off
+PUBLISHED = ROOT + "/var/lib/xray/working.txt"
+ALIVE = os.path.join(sys.path[0], "alive.sh")
+FORMS = ("link", "json")
 MEMORY = ROOT + "/etc/xray/ui/off.json"     # the schedule as it was before "off"
 LOCK = ROOT + "/run/xray-ui.lock"
 LISTEN_WAIT = 20                            # seconds xray gets to open its ports
@@ -362,17 +369,61 @@ def why_refused(added, env):
             "run on the router: xray -test -confdir /etc/xray/conf")
 
 
-def test_copy(files, added):
-    env = assets()
-    with tempfile.TemporaryDirectory() as box:     # root's alone: it holds keys
-        for path in glob.glob(CONFDIR + "/*.json"):
-            shutil.copy(path, box)
+def read_text(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def change_copy(box, request):
+    """Make the change on a copy in box and test it. Returns what differs, as
+    {path: new text, or None to remove it}."""
+    conf, off = box + "/conf", box + "/disabled.json"
+    os.mkdir(conf)
+    for path in glob.glob(CONFDIR + "/*.json") + glob.glob(CONFDIR + "/" + sub2xray.DOMAINS):
+        shutil.copy(path, conf)
+    if os.path.exists(DISABLED):
+        shutil.copy(DISABLED, off)
+    if request["put"] or request["drop"] or request["switch"]:
+        sub2xray.change_proxies(conf, off, request["put"], request["drop"], request["switch"], "xray")
+    if request["mode"] or request["add"] or request["remove"]:
+        files = sub2xray.routing_change(conf, SUBS, request["mode"], request["add"], request["remove"])
         for path, text in files.items():
-            with open(os.path.join(box, os.path.basename(path)), "w") as f:
-                f.write(text)
-        sub2xray.check_outbounds(box)
-        if run("xray", "-test", "-confdir", box, env=env).returncode:
-            raise Refusal(why_refused(added, env))
+            sub2xray.replace_file(path, text)
+    else:
+        # What it says is of no use here, and would reach the journal as an error.
+        with contextlib.redirect_stderr(io.StringIO()):
+            sub2xray.sync_node_names(conf, SUBS)
+    names = {os.path.basename(path) for folder in (CONFDIR, conf)
+             for path in glob.glob(folder + "/*.json")} | {sub2xray.DOMAINS}
+    pairs = [(os.path.join(CONFDIR, n), os.path.join(conf, n)) for n in sorted(names)]
+    changes = {real: read_text(new) for real, new in pairs if read_text(real) != read_text(new)}
+    if changes:
+        sub2xray.check_outbounds(conf)
+        if run("xray", "-test", "-confdir", conf, env=assets()).returncode:
+            raise Refusal(why_refused(request["add"], assets()))
+    if read_text(DISABLED) != read_text(off):
+        changes[DISABLED] = read_text(off)
+    return changes
+
+
+def write_changes(changes):
+    """A proxy on its way off, or back on, is in one of the two places at any
+    moment: what is new in disabled.json first, what left it last."""
+    if DISABLED in changes:
+        old = sub2xray.read_disabled(DISABLED)
+        text = changes[DISABLED]
+        new = json.loads(text)["proxies"] if text else []
+        both = old + [entry for entry in new if entry not in old]
+        sub2xray.replace_file(DISABLED, sub2xray.json_text({"proxies": both}), 0o600)
+    for path, text in sorted(changes.items(), key=lambda change: change[0] == DISABLED):
+        if text is None:
+            if os.path.exists(path):
+                os.remove(path)
+        else:
+            sub2xray.replace_file(path, text, 0o600 if path == DISABLED else 0o640)
 
 
 def restart():
@@ -384,8 +435,13 @@ def restart():
     return True
 
 
-def apply(mode, add, remove):
-    if mode not in ("", "listed", "all") or not all(isinstance(s, str) for s in remove):
+def apply(request):
+    mode, add = request["mode"], request["add"]
+    if mode not in ("", "listed", "all") \
+            or not all(isinstance(s, str) for s in request["remove"] + request["drop"]) \
+            or not all(shaped(item, {"tag": str, "name": str, "form": str, "text": str})
+                       and item["form"] in FORMS for item in request["put"]) \
+            or not all(shaped(item, {"id": str, "on": bool}) for item in request["switch"]):
         raise Refusal("Unknown request.")
     for site in add:
         check_site(site)
@@ -395,32 +451,100 @@ def apply(mode, add, remove):
         except BlockingIOError:     # a refresh is writing the pool; the page asks again
             return {"busy": True}
         try:
-            files = sub2xray.routing_change(CONFDIR, SUBS, mode, add, remove)
-            if not files:
-                return {"restarted": False, "off": False}
-            test_copy(files, add)
+            with tempfile.TemporaryDirectory() as box:     # root's alone: it holds keys
+                changes = change_copy(box, request)
         except sub2xray.Refusal as e:
             raise Refusal(str(e))
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
             raise Refusal("The configuration could not be read, so nothing was changed.")
+        if not changes:
+            return {"restarted": False, "off": False}
         on = is_on()
-        old = {}
-        for path in files:
-            with open(path) as f:
-                old[path] = f.read()
-        for path, text in files.items():
-            sub2xray.replace_file(path, text)
+        old = {path: read_text(path) for path in changes}
+        write_changes(changes)
+        if set(changes) == {DISABLED}:      # an off proxy removed or edited
+            return {"restarted": False, "off": False}
         if not on:
             return {"restarted": False, "off": True}
         if restart():
             return {"restarted": True, "off": False}
-        for path, text in old.items():
-            sub2xray.replace_file(path, text)
+        write_changes(old)
         error = Refusal("xray did not start with the change, so the old settings are back" +
                         (" and it runs again." if restart() else
                          ". It still does not run. See its log."))
         error.rolled_back = True
         raise error
+
+
+def failing():
+    """{tag: "14:21"} for each proxy that failed a test in the last hour, and
+    since xray last started: a refresh gives the tags to other proxies."""
+    x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic")
+    if x["ActiveState"] != "active":
+        return {}
+    start = x["ActiveEnterTimestampMonotonic"]
+    started = time.time() - time.monotonic() + int(start) / 1e6 if start.isdigit() else 0
+    done = run(ALIVE, "--failed", env={"XRAY_CONFDIR": CONFDIR,
+                                       "ALIVE_SINCE": "@%d" % max(time.time() - 3600, started)})
+    if done.returncode:
+        raise Refusal("alive.sh failed, so the state of the proxies is unread.")
+    return dict(line.split() for line in done.stdout.splitlines())
+
+
+def published():
+    text = read_text(PUBLISHED)
+    return None if text is None else text.split()
+
+
+def natural(name):
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", name)]
+
+
+def proxies():
+    failed = failing()
+    try:
+        entries = sub2xray.proxy_entries(CONFDIR, DISABLED)
+        found = [{"id": sub2xray.proxy_key(ob), "tag": ob["tag"], "name": sub2xray.own_name(ob["tag"]),
+                  "from": origin, "on": on, "failing": failed.get(ob["tag"], "") if on else "",
+                  **sub2xray.describe(ob)} for origin, ob, on in entries]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+        raise Refusal("The proxies could not be read. See the files in the confdir.")
+    subs = [line.split()[0] for line in (read_text(SUBS) or "").splitlines()
+            if len(line.split()) > 1 and not line.lstrip().startswith("#")]
+    subs += sorted({p["from"] for p in found if p["from"] and p["from"] not in subs})
+    links = published()
+    return {"proxies": sorted(found, key=lambda p: natural(p["name"])), "subs": subs,
+            "published": None if links is None else len(links)}
+
+
+def check(form, text, name, tag):
+    """What a link or JSON would add, before it goes into the list of changes."""
+    if form not in FORMS:
+        raise Refusal("Unknown request.")
+    try:
+        name, ob = sub2xray.new_proxy(form, text, name, "xray")
+        if not tag and any(found["tag"] == ob["tag"] for _, found, _ in
+                           sub2xray.proxy_entries(CONFDIR, DISABLED)):
+            raise Refusal("You already have a proxy named %s." % name)
+    except sub2xray.Refusal as e:
+        raise Refusal(str(e))
+    return {"name": name, **sub2xray.describe(ob)}
+
+
+def one_proxy(tag):
+    try:
+        return sub2xray.proxy_forms(sub2xray.own_proxy(CONFDIR, DISABLED, tag))
+    except sub2xray.Refusal as e:
+        raise Refusal(str(e))
+
+
+def working_list(block):
+    links = published()
+    if not links:
+        raise Refusal("There is no published list yet. A refresh writes it.")
+    text = "\n".join(links)
+    # one block is what `sub2xray.py export --base64` prints
+    return {"text": base64.b64encode(text.encode()).decode() if block else text}
 
 
 def refresh():
@@ -436,15 +560,23 @@ def set_schedule(on):
         remember(on)
 
 
+def shaped(value, shape):
+    """Whether value is a dict with exactly these fields, of exactly these types."""
+    return isinstance(value, dict) and set(value) == set(shape) and all(
+        type(value[k]) is kind for k, kind in shape.items())
+
+
 def answer(request):
     """Every request has exactly the fields named here, with exactly these types."""
     shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
-              "apply": {"mode": str, "add": list, "remove": list}}
+              "apply": {"mode": str, "add": list, "remove": list,
+                        "put": list, "drop": list, "switch": list},
+              "proxies": {}, "proxy": {"tag": str}, "list": {"block": bool},
+              "check": {"form": str, "text": str, "name": str, "tag": str}}
     op = request.get("op") if isinstance(request, dict) else None
     shape = shapes.get(op) if isinstance(op, str) else None
-    if shape is None or set(request) != {"op", *shape} or any(
-            type(request[k]) is not kind for k, kind in shape.items()):
+    if shape is None or not shaped(request, {"op": str, **shape}):
         raise Refusal("Unknown request.")
     if op == "status":
         return status()
@@ -452,10 +584,18 @@ def answer(request):
         if request["unit"] not in LOGS:
             raise Refusal("Unknown request.")
         return {"lines": log_lines(LOGS[request["unit"]])}
+    if op == "proxies":
+        return proxies()
+    if op == "proxy":
+        return one_proxy(request["tag"])
+    if op == "check":
+        return check(request["form"], request["text"], request["name"], request["tag"])
+    if op == "list":
+        return working_list(request["block"])
     with open(LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if op == "apply":
-            return apply(request["mode"], request["add"], request["remove"])
+            return apply(request)
         if op == "schedule":
             set_schedule(request["on"])
         else:
@@ -466,7 +606,7 @@ def answer(request):
 def serve(stdin, stdout):
     try:
         try:
-            request = json.loads(stdin.readline(20000))
+            request = json.loads(stdin.readline(300000))
         except ValueError:
             raise Refusal("Unknown request.")
         reply = {"ok": True, **answer(request)}
@@ -534,8 +674,13 @@ elif name == "ss":
 elif name == "journalctl":
     unit = args[args.index("-u") + 1]
     for i, (pid, priority, message) in enumerate(st.get("journal", {}).get(unit, [])):
+        if "cat" in args:
+            print(message)
+            continue
         print(json.dumps({"__REALTIME_TIMESTAMP": str((1798000000 + i) * 10**6), "_PID": pid,
                           "PRIORITY": str(priority), "MESSAGE": message}))
+elif name == "xray" and args[-1] == "stdin:":
+    sys.exit(23 if "refused-key" in sys.stdin.read() else 0)
 elif name == "xray":
     text = "".join(open(os.path.join(args[-1], f)).read() for f in os.listdir(args[-1])
                    if f.endswith(".json"))
@@ -713,8 +858,9 @@ def selftest():
                     found[name] = f.read()
             return found
 
-        def change(mode="", add=(), remove=()):
-            return ask({"op": "apply", "mode": mode, "add": list(add), "remove": list(remove)})
+        def change(mode="", add=(), remove=(), put=(), drop=(), switch=()):
+            return ask({"op": "apply", "mode": mode, "add": list(add), "remove": list(remove),
+                        "put": list(put), "drop": list(drop), "switch": list(switch)})
 
         with open(confdir + "/10-routing.json", "w") as f:
             json.dump(sub2xray.routing_conf("3m", "selective", ["geosite:netflix"]), f)
@@ -776,6 +922,139 @@ def selftest():
                                              for c in calls()), calls()
         assert ask({"op": "status"})["mode"] == "listed"
         ok("a change while off is saved and starts nothing")
+
+        # XRT-7 part 3: your own proxies, and every proxy on and off.
+        off_file, own_file = box + "/etc/xray/disabled.json", confdir + "/60-manual.json"
+        pool_file = confdir + "/50-pool-main-01.json"
+        os.makedirs(box + "/var/lib/xray")
+
+        def vless(tag, host, uid="11111111-1111-4111-8111-111111111111"):
+            return {"tag": tag, "protocol": "vless", "settings": {
+                "address": host, "port": 443, "id": uid, "encryption": "none"},
+                "streamSettings": {"security": "tls", "sockopt": {"mark": 2}}}
+
+        def read(path):
+            with open(path) as f:
+                return json.load(f)
+
+        def tags(path):
+            return [o["tag"] for o in read(path)["outbounds"]] if os.path.exists(path) else []
+
+        def put(name, text, form="link", tag=""):
+            return {"tag": tag, "name": name, "form": form, "text": text}
+
+        def listed():
+            reply = ask({"op": "proxies"})
+            return {p["name"]: p for p in reply["proxies"]}
+
+        def restarted():
+            return any(" restart " in c for c in calls())
+
+        with open(pool_file, "w") as f:
+            json.dump({"outbounds": [vless("prox-main-1", "one.example"),
+                                     vless("prox-main-2", "two.example")]}, f)
+        with open(box + "/etc/xray/subscriptions.txt", "w") as f:
+            f.write("# mine\nmain https://sub.example/list\nlater https://sub.example/other\n")
+        link = "trojan://secretpw@tokyo.example:443?security=tls&sni=tokyo.example#tokyo"
+
+        state(units=on_units(), loaded=True)
+        reply = ask({"op": "check", "form": "link", "name": "", "tag": "", "text": link})
+        assert reply == {"ok": True, "name": "tokyo", "proto": "Trojan",
+                         "addr": "tokyo.example:443"}, reply
+        assert not os.path.exists(own_file) and not restarted(), calls()
+        assert change(put=[put("", link)]) == {"ok": True, "restarted": True, "off": False}
+        assert tags(own_file) == ["prox-manual-tokyo"] and restarted(), tags(own_file)
+        assert os.stat(own_file).st_mode & 0o777 == 0o640, oct(os.stat(own_file).st_mode)
+        ok("a link is added as your own proxy, named by the link, and xray restarted")
+
+        old_form = json.dumps({"tag": "kyoto", "protocol": "vless", "settings": {"vnext": [{
+            "address": "kyoto.example", "port": 8443, "users": [{
+                "id": "22222222-2222-4222-8222-222222222222", "encryption": "none"}]}]},
+            "streamSettings": {"security": "tls"}})
+        assert change(put=[put("", old_form, "json")])["ok"]
+        added = read(own_file)["outbounds"][-1]
+        assert added["tag"] == "prox-manual-kyoto" and added["settings"] == {
+            "address": "kyoto.example", "port": 8443, "encryption": "none",
+            "id": "22222222-2222-4222-8222-222222222222"}, added
+        assert added["streamSettings"]["sockopt"] == {"mark": 2}, added
+        ok("JSON in the old form is stored flat, with the mark the capture needs")
+
+        before = read(own_file)
+        for bad, why in ((put("", "https://example.org"), "xray has no https proxy"),
+                         (put("", "hello"), "not one link"),
+                         (put("", "not json", "json"), "not valid JSON"),
+                         (put("", '{"protocol": "freedom", "settings": {}}', "json"), "no server address"),
+                         (put("", "trojan://refused-key@x.example:443"), "xray does not accept"),
+                         (put("tokyo", link), "already have a proxy named tokyo")):
+            reply = change(put=[bad])
+            assert not reply["ok"] and why in reply["error"], (bad, reply)
+            assert "secretpw" not in reply["error"] and "refused-key" not in reply["error"], reply
+            assert read(own_file) == before and not restarted(), (bad, calls())
+        reply = ask({"op": "check", "form": "link", "name": "tokyo", "tag": "", "text": link})
+        assert reply == {"ok": False, "error": "You already have a proxy named tokyo."}, reply
+        ok("a link or JSON xray would not take, and a name in use, change nothing")
+
+        ids = {name: p["id"] for name, p in listed().items()}
+        assert change(switch=[{"id": ids["tokyo"], "on": False}, {"id": ids["main-1"], "on": False}])["restarted"]
+        assert tags(own_file) == ["prox-manual-kyoto"] and tags(pool_file) == ["prox-main-2"]
+        kept = {e["outbound"]["tag"]: e["from"] for e in read(off_file)["proxies"]}
+        assert kept == {"prox-manual-tokyo": "", "prox-main-1": "main"}, kept
+        assert os.stat(off_file).st_mode & 0o777 == 0o600, oct(os.stat(off_file).st_mode)
+        now = listed()
+        assert [now[n]["on"] for n in ("tokyo", "main-1", "kyoto", "main-2")] == [False, False, True, True]
+        assert now["tokyo"]["id"] == ids["tokyo"] and now["main-1"]["from"] == "main", now
+        assert ask({"op": "proxies"})["subs"] == ["main", "later"]
+        ok("a proxy turned off is kept whole, in a file only root reads")
+
+        assert change(put=[put("tokyo", link)])["error"] == "You already have a proxy named tokyo."
+        ok("a turned-off proxy keeps its name")
+
+        reply = change(switch=[{"id": ids["kyoto"], "on": False}, {"id": ids["main-2"], "on": False}])
+        assert not reply["ok"] and "No proxy would be left on" in reply["error"], reply
+        assert tags(pool_file) == ["prox-main-2"] and not restarted(), calls()
+        ok("turning off the last proxy is refused")
+
+        assert change(switch=[{"id": ids["tokyo"], "on": True}, {"id": ids["main-1"], "on": True}])["restarted"]
+        assert sorted(tags(own_file)) == ["prox-manual-kyoto", "prox-manual-tokyo"]
+        assert sorted(tags(pool_file)) == ["prox-main-1", "prox-main-2"] and read(off_file) == {"proxies": []}
+        assert "no longer there" in change(switch=[{"id": "0" * 16, "on": False}])["error"]
+        ok("turned on, each goes back where it was")
+
+        forms = ask({"op": "proxy", "tag": "prox-manual-tokyo"})
+        assert forms["link"].startswith("trojan://secretpw@tokyo.example:443?"), forms
+        stored = [o for o in read(own_file)["outbounds"] if o["tag"] == "prox-manual-tokyo"][0]
+        assert change(put=[put("tokyo", forms["link"], "link", "prox-manual-tokyo")]) == {
+            "ok": True, "restarted": False, "off": False}
+        assert change(put=[put("tokyo", forms["link"].replace("tokyo.example:443", "osaka.example:443"),
+                               "link", "prox-manual-tokyo")])["restarted"]
+        assert listed()["tokyo"]["addr"] == "osaka.example:443" and stored["tag"] in tags(own_file)
+        custom = dict(vless("x", "custom.example"), mux={"enabled": True})
+        assert change(put=[put("custom", json.dumps(custom), "json")])["ok"]
+        assert ask({"op": "proxy", "tag": "prox-manual-custom"})["link"] == ""
+        ok("an edit keeps the name; what a link cannot say is offered as JSON only")
+
+        key = listed()["custom"]["id"]
+        assert change(switch=[{"id": key, "on": False}])["restarted"]
+        assert change(drop=["prox-manual-custom"]) == {"ok": True, "restarted": False, "off": False}
+        assert change(drop=["prox-manual-kyoto"])["restarted"]
+        assert sorted(listed()) == ["main-1", "main-2", "tokyo"], listed()
+        ok("a proxy is removed, and removing one that is off restarts nothing")
+
+        state(units=on_units(), loaded=True, journal={XRAY: [["9", 6,
+              "2026/12/23 14:21:10.000001 [Warning] app/observatory/burst: error ping https://x"
+              " with prox-manual-tokyo: context deadline exceeded"]]})
+        assert [listed()[n]["failing"] for n in ("tokyo", "main-1")] == ["14:21", ""], listed()
+        ok("a proxy that failed a test is shown failing since then")
+
+        assert "no published list" in ask({"op": "list", "block": False})["error"]
+        with open(box + "/var/lib/xray/working.txt", "w") as f:
+            f.write("trojan://a@a.example:443\nvless://b@b.example:443\n")
+        assert ask({"op": "list", "block": False})["text"] == (
+            "trojan://a@a.example:443\nvless://b@b.example:443")
+        assert ask({"op": "list", "block": True})["text"] == (
+            "dHJvamFuOi8vYUBhLmV4YW1wbGU6NDQzCnZsZXNzOi8vYkBiLmV4YW1wbGU6NDQz")
+        assert ask({"op": "proxies"})["published"] == 2
+        ok("the published list is given as links or as one block")
 
     print("selftest ok")
 

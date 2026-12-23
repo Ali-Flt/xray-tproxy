@@ -36,6 +36,8 @@ HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
 COOKIE = "__Host-session"
 UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
+# What the page may send on; "proxy", "check" and "list" carry credentials.
+OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "list")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
 TIMEOUT = 30        # seconds a client gets for its handshake and each read
@@ -231,8 +233,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
         if not self.server.sessions.valid(self.token()):
             return self.fail(401, "Sign in first.")
-        if url.path == "/api/status":
-            return self.reply(200, ask_helper({"op": "status"}))
+        if url.path in ("/api/status", "/api/proxies"):
+            return self.reply(200, ask_helper({"op": url.path.rsplit("/", 1)[1]}))
         unit = parse_qs(url.query).get("unit", [""])[0]
         if url.path == "/api/log" and unit in UNITS:
             return self.reply(200, ask_helper({"op": "log", "unit": unit}))
@@ -244,7 +246,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.fail(403, "Refused: the request did not come from this page.")
         try:
             length = int(self.headers.get("Content-Length", ""))
-            body = json.loads(self.rfile.read(length)) if 0 <= length <= 16384 else None
+            # room for many proxies switched or pasted at once
+            body = json.loads(self.rfile.read(length)) if 0 <= length <= 262144 else None
         except ValueError:
             body = None
         if not isinstance(body, dict):
@@ -256,7 +259,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             self.server.sessions.end(self.token())
             return self.reply(200, {"ok": True}, extra=[("Set-Cookie", self.cookie("", 0))])
-        if self.path == "/api/do" and body.get("op") in ("on", "off", "refresh", "schedule", "apply"):
+        if self.path == "/api/do" and body.get("op") in OPS:
             return self.reply(200, ask_helper(body))
         self.fail(404, "Not found.")
 
@@ -353,7 +356,8 @@ def selftest():
         assert status == 200 and b"xray-tproxy" in page, status
         assert "frame-ancestors 'none'" in headers["Content-Security-Policy"], headers
         for method, path, body in (("GET", "/api/status", None), ("GET", "/api/log?unit=xray", None),
-                                   ("POST", "/api/do", {"op": "off"})):
+                                   ("GET", "/api/proxies", None), ("POST", "/api/do", {"op": "off"}),
+                                   ("POST", "/api/do", {"op": "list", "block": False})):
             assert call(method, path, body)[0] == 401, path
         assert not asked, asked
         ok("without a sign-in there is the page and nothing else")

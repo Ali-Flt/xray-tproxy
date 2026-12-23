@@ -18,6 +18,8 @@
 #   2. xray -test, then restart xray and xray-nftables
 #   3. prune whatever the observatory reports failing, restart, and repeat
 #      until nothing has failed for $REFRESH_QUIET
+#      (your own proxies, in 60-manual.json, are never pruned or published, and
+#      a proxy turned off on the web page stays off: `pool` leaves it out)
 #   4. export the survivors to $REFRESH_OUT, atomically
 #
 # Nothing is published unless step 3 settles. A list we already know is full of
@@ -239,6 +241,8 @@ fetch_pools() {
     restore_pool
   fi
   FETCHING=0
+  # What was fetched is all turned off: nothing to test or publish, no failure.
+  if (( ok > 0 && $(pool_size) == 0 )); then ALL_OFF=1; fi
   say "refreshed $ok of $n subscription(s), pool is now $(pool_size) node(s)"
   (( n > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
 }
@@ -258,6 +262,10 @@ settle() {
   hold
   restart_stack || return 1
   release
+  if (( ALL_OFF )); then
+    say "every subscription proxy is turned off - nothing to test or publish"
+    return 0
+  fi
   quiet_since=$RESTARTED_AT
   deadline=$(( $(date +%s) + MAX ))
   while :; do
@@ -308,6 +316,7 @@ settle() {
 
 publish() {
   local tmp
+  (( ! ALL_OFF )) || return 0
   install -d -m 0755 "$(dirname "$OUT")"
   # Same directory as the destination, so the rename is atomic on one
   # filesystem: whatever is watching $OUT never reads a half-written list.
@@ -622,6 +631,38 @@ cmp -s "$work/out/working.txt" "$work/out/expected" \
 done
 ok "a cycle whose xray does not run again fails and publishes nothing"
 
+# A proxy turned off on the web page stays off, your own proxies are left alone,
+# and a cycle whose subscription proxies are all off is not a failure.
+off_cycle() {   # <node number>...
+  local entries="" n letters=(- a b c)
+  for n in "$@"; do
+    entries+=${entries:+,}"{\"from\":\"test\",\"outbound\":{\"tag\":\"prox-test-$n\",\"protocol\":\"vless\",\"settings\":{\"address\":\"${letters[$n]}.example\",\"port\":443,\"id\":\"u$n\"}}}"
+  done
+  echo "{\"proxies\":[$entries]}" > "$work/disabled.json"
+  run 2>&1
+}
+stub journalctl </dev/null
+stub systemctl <<'EOF'
+echo "systemctl $*" >> "$CALLS"
+EOF
+printf '{"outbounds":[{"tag":"prox-manual-home","protocol":"freedom"}]}\n' > "$work/conf/60-manual.json"
+cp "$work/conf/60-manual.json" "$work/manual.expected"
+out=$(off_cycle 1) || die "a cycle with a proxy turned off failed: $out"
+grep -q 'a.example' "$work/conf"/50-pool-*.json "$work/out/working.txt" && die "a proxy that is off came back"
+grep -q 'b.example' "$work/out/working.txt" || die "the others were not published: $out"
+cmp -s "$work/conf/60-manual.json" "$work/manual.expected" || die "your own proxies were changed"
+grep -q 'prox-manual' "$work/out/working.txt" && die "your own proxy was published"
+ok "a proxy that is off stays off after a refresh, and your own are left alone"
+
+cp "$work/out/working.txt" "$work/out/expected"
+: > "$CALLS"
+out=$(off_cycle 1 2 3) || die "a cycle with every subscription proxy off failed: $out"
+grep -q 'every subscription proxy is turned off' <<<"$out" || die "it did not say why: $out"
+grep -q '^systemctl restart xray.service' "$CALLS" || die "xray kept the old pool: $(cat "$CALLS")"
+cmp -s "$work/out/working.txt" "$work/out/expected" || die "the published list changed"
+ok "with every subscription proxy off a cycle restarts xray and ends cleanly"
+rm "$work/disabled.json" "$work/conf/60-manual.json"
+
 : > "$CALLS"
 stub systemctl <<'EOF'
 echo "systemctl $*" >> "$CALLS"
@@ -676,6 +717,7 @@ exec 9>"$LOCK"
 flock -n 9 || { say "another refresh is already running - exiting"; exit 0; }
 
 FETCHING=0
+ALL_OFF=0
 WORK=$(mktemp -d); trap cleanup EXIT
 RESTARTED_AT=0
 WINDOW=
