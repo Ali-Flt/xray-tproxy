@@ -2312,7 +2312,7 @@ def _selftest_switch():
         assert read(d) == json_text(conf), "pool rewrote a routing file that needed nothing"
         listed = read(d)
 
-        # review finding: a symlink planted where root writes must not be followed
+        # bug: root's write followed a symlink planted at the temporary name
         victim, trap = box + "/victim", os.path.join(d, ROUTING + ".new")
         with open(victim, "w") as f:
             f.write("untouched")

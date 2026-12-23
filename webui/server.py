@@ -408,7 +408,7 @@ def selftest():
         assert status == 200 and call("GET", "/api/status", cookie=cookie.split("; ")[0])[0] == 401
         ok("a sign-in past its days is refused, though the cookie is still sent")
 
-        # review finding: the page must tell a lost answer from a refusal
+        # bug: a change whose answer was lost was reported as refused
         stub.shutdown()
         stub.server_close()
         os.remove(box + "/ui.json")

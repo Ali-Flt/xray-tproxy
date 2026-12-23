@@ -187,6 +187,7 @@ out=$(run) || die "a plain uninstall exited non-zero: $out"
 [[ ! -e "$work/root/usr/local/bin/xray-refresh" ]] || die "the launcher survived"
 ok "units and the launcher are removed"
 
+# bug: the confdir lock outlived an uninstall
 [[ ! -e "$work/root/run/xray-refresh.lock" && ! -e "$work/root/run/xray-conf.lock" ]] \
   || die "a lock file survived"
 ok "the lock files are removed"
