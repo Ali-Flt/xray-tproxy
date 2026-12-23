@@ -330,11 +330,12 @@ function pending() {
     add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x)),
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
     drop: [...d.drop].filter(tag => own.some(p => p.tag === tag)),
-    switch: [...d.switch].filter(([id, on]) => S.proxies && S.proxies.proxies.some(p => p.id === id && p.on !== on))
+    // One that is not listed stays: a refresh that is writing the pool hides it for a while.
+    switch: [...d.switch].filter(([id, on]) => !S.proxies.proxies.some(p => p.id === id && p.on === on))
       .map(([id, on]) => ({id, on}))};
 }
 
-const proxyName = id => S.proxies.proxies.find(p => p.id === id).name;
+const proxyName = id => S.proxies.proxies.find(p => p.id === id)?.name ?? "a proxy that is not listed";
 
 function routing(s) {
   const d = pending(), split = s.dnsThrough !== (s.mode === "all");

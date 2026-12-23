@@ -1308,7 +1308,7 @@ def write_outbounds(path, conf):
 
 
 def change_proxies(outdir, disabled, put, drop, switch, xray):
-    """Edit a copy of the confdir and of disabled.json.
+    """Edit outdir and disabled in place; the page gives it copies.
 
     drop lists tags of your own proxies, switch lists {"id", "on"}, and put
     lists {"tag", "name", "form", "text"}, with an empty tag for a new one.
@@ -2679,7 +2679,7 @@ def _selftest_switch():
 
 
 def _selftest_off():
-    """The web page's proxies, as asked for: one turned off stays off after a
+    """The web page's proxies: one turned off stays off after a
     refresh, and a link or JSON gives a proxy and a name."""
     link = "vmess://" + base64.b64encode(json.dumps(
         {"add": "vm.example", "port": "443", "id": "u", "ps": "Oslo 1", "tls": "tls"}).encode()).decode()

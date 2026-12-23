@@ -69,8 +69,8 @@ JSON with `vnext` or `servers` is stored in the flat form that current xray requ
 
 A proxy you turn off moves, whole, to `/etc/xray/disabled.json`, which only root reads.
 `sub2xray.py pool`, and so every refresh, leaves out each entry with the same server and credential, before `REFRESH_LIMIT` applies.
-Turned on again, it goes back at once.
 The published list still holds it until the next refresh.
+Turned on again, it goes back without waiting for a refresh.
 If every subscription proxy is off, a refresh tests and publishes nothing, and the published list stays as it was.
 If none of your own proxies is on and the subscriptions offer only proxies that are off, the refresh keeps the previous pool.
 
@@ -94,7 +94,7 @@ The files in the confdir must be plain JSON, without comments.
 
 Changes to proxies, sites and the switch wait at the bottom of the page until you press **Test and apply**.
 The page tests them on a copy first, and refuses a bad one with a reason, changing nothing.
-Then it restarts xray, so open connections drop for a few seconds.
+Then it restarts xray, so open connections drop for a few seconds; a change only to a proxy that is off needs no restart.
 If xray does not start listening, the old files are put back.
 While a refresh is writing the pool, the page waits for it.
 While the proxy is off, a change is saved and takes effect when you turn it on.

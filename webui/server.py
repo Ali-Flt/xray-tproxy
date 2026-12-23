@@ -36,7 +36,7 @@ HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
 COOKIE = "__Host-session"
 UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
-# What the page may send on; "proxy", "check" and "list" carry credentials.
+# What the page may send on; "apply", "proxy", "check" and "list" carry credentials.
 OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "list")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
@@ -375,6 +375,13 @@ def selftest():
         assert call("GET", "/api/log?unit=sshd", cookie=session)[0] == 404
         assert asked == [{"op": "off"}], asked
         ok("changes need this page's origin, and only known requests reach the helper")
+
+        del asked[:]
+        assert call("GET", "/api/proxies", cookie=session)[0] == 200
+        for op in ("apply", "check", "proxy", "list"):
+            assert call("POST", "/api/do", {"op": op}, session)[0] == 200, op
+        assert [a["op"] for a in asked] == ["proxies", "apply", "check", "proxy", "list"], asked
+        ok("signed in, the proxy requests reach the helper")
 
         server.shutdown()
         server.server_close()

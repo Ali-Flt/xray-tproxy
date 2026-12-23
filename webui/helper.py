@@ -410,8 +410,8 @@ def change_copy(box, request):
 
 
 def write_changes(changes):
-    """A proxy on its way off, or back on, is in one of the two places at any
-    moment: what is new in disabled.json first, what left it last."""
+    """A proxy on its way off, or back on, is in at least one of the two places
+    at any moment: what is new in disabled.json first, what left it last."""
     if DISABLED in changes:
         old = sub2xray.read_disabled(DISABLED)
         text = changes[DISABLED]
@@ -615,7 +615,7 @@ def serve(stdin, stdout):
 STUB = """#!/usr/bin/env python3
 # Stands in for systemctl, nft, ip, ss, journalctl and xray: keeps unit states in
 # a file and records every call.
-import json, os, sys
+import glob, json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 box = os.environ["XRAY_UI_ROOT"]
 with open(box + "/calls", "a") as f:
@@ -650,8 +650,8 @@ if name == "systemctl":
                 u["enabled"] = False
             if verb in ("start", "restart") or (verb == "enable" and "--now" in args):
                 # "boom" stands for a configuration that passes -test and then does not run
-                boom = unit == "xray.service" and st.get("boom") and st["boom"] in open(
-                    box + "/etc/xray/conf/10-routing.json").read()
+                boom = unit == "xray.service" and st.get("boom") and any(
+                    st["boom"] in open(path).read() for path in glob.glob(box + "/etc/xray/conf/*.json"))
                 u["active"] = "failed" if unit in st.get("broken", []) or boom else "active"
                 if unit == "xray.service":
                     st["loaded"] = u["active"] == "active"
@@ -1032,6 +1032,11 @@ def selftest():
 
         key = listed()["custom"]["id"]
         assert change(switch=[{"id": key, "on": False}])["restarted"]
+        moved = json.dumps(dict(custom, settings=dict(custom["settings"], address="moved.example")))
+        reply = change(put=[put("custom", moved, "json", "prox-manual-custom")])
+        assert reply == {"ok": True, "restarted": False, "off": False}, reply
+        assert "prox-manual-custom" not in tags(own_file), tags(own_file)
+        assert [e["outbound"]["settings"]["address"] for e in read(off_file)["proxies"]] == ["moved.example"]
         assert change(drop=["prox-manual-custom"]) == {"ok": True, "restarted": False, "off": False}
         assert change(drop=["prox-manual-kyoto"])["restarted"]
         assert sorted(listed()) == ["main-1", "main-2", "tokyo"], listed()
@@ -1045,6 +1050,15 @@ def selftest():
         reply = change(put=[put("tokyo", link)], drop=["prox-manual-tokyo"])
         assert reply["ok"] and listed()["tokyo"]["addr"] == "tokyo.example:443", reply
         ok("a removed proxy's name is free for a new one in the same batch")
+
+        assert change(put=[put("boom", link.replace("tokyo.example", "boom.example"))])["ok"]
+        key = listed()["boom"]["id"]
+        assert change(switch=[{"id": key, "on": False}])["ok"]
+        kept = read(own_file), read(off_file)
+        state(units=on_units(), loaded=True, boom="boom.example")
+        reply = change(switch=[{"id": key, "on": True}])
+        assert reply["rolledBack"] and (read(own_file), read(off_file)) == kept, reply
+        ok("a proxy change xray does not come up with is taken back")
 
         state(units=on_units(), loaded=True, journal={XRAY: [["9", 6,
               "2026/12/23 14:21:10.000001 [Warning] app/observatory/burst: error ping https://x"

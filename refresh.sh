@@ -252,7 +252,7 @@ fetch_pools() {
   fi
   say "refreshed $ok of $n subscription(s), pool is now $(pool_size) node(s)"
   (( n > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
-  # An empty pool after this is taken as turned off, which a failed fetch is not.
+  # Nothing fetched and no pool left must fail, or settle reads it as all turned off.
   (( ok > 0 || $(pool_size) > 0 )) || return 1
 }
 
@@ -657,13 +657,13 @@ stub journalctl </dev/null
 stub systemctl <<'EOF'
 echo "systemctl $*" >> "$CALLS"
 EOF
-printf '{"outbounds":[{"tag":"prox-manual-home","protocol":"freedom"}]}\n' > "$work/conf/60-manual.json"
+printf '{"outbounds":[{"tag":"prox-manual-home","protocol":"vless","settings":{"address":"home.example","port":443,"id":"u9","encryption":"none"}}]}\n' > "$work/conf/60-manual.json"
 cp "$work/conf/60-manual.json" "$work/manual.expected"
 out=$(off_cycle 1) || die "a cycle with a proxy turned off failed: $out"
 grep -q 'a.example' "$work/conf"/50-pool-*.json "$work/out/working.txt" && die "a proxy that is off came back"
 grep -q 'b.example' "$work/out/working.txt" || die "the others were not published: $out"
 cmp -s "$work/conf/60-manual.json" "$work/manual.expected" || die "your own proxies were changed"
-grep -q 'prox-manual' "$work/out/working.txt" && die "your own proxy was published"
+grep -q 'home.example' "$work/out/working.txt" && die "your own proxy was published"
 ok "a proxy that is off stays off after a refresh, and your own are left alone"
 
 cp "$work/out/working.txt" "$work/out/expected"

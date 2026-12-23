@@ -255,6 +255,14 @@ out=$("$ALIVE" --failed)
 [[ "$out" == $'prox-de-2 00:22\nprox-manual-home 00:22' ]] || die "--failed: $out"
 ok "--failed names every failing proxy once, with the time it first failed"
 
+reset_pool
+echo '{"outbounds":[{"tag":"prox-manual-home","protocol":"vless","settings":{"address":"home.example"}}]}' \
+  > "$work/conf/60-manual.json"
+cp "$work/conf/60-manual.json" "$work/manual.expected"
+"$ALIVE" --prune >/dev/null
+cmp -s "$work/conf/60-manual.json" "$work/manual.expected" || die "your own proxy was pruned"
+ok "--prune leaves your own proxies, failing or not"
+
 echo "selftest ok"
 }
 
