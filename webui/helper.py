@@ -471,6 +471,7 @@ def change_copy(box, request):
         env = assets()
         if "geo" in new:
             env = {"XRAY_LOCATION_ASSET": new["geo"]}
+        settings.make_log(conf)
         if run("xray", "-test", "-confdir", conf, env=env).returncode:
             raise Refusal(why_refused(request["add"], env))
     if settings.CAPTURE in changes:
@@ -858,6 +859,10 @@ elif name == "xray" and args[-1] == "stdin:":
 elif name == "xray":
     text = "".join(open(os.path.join(args[-1], f)).read() for f in os.listdir(args[-1])
                    if f.endswith(".json"))
+    path = os.path.join(args[-1], "00-inbounds.json")
+    log = json.load(open(path))["log"].get("access", "") if os.path.exists(path) else ""
+    if log.startswith("/") and not os.path.exists(box + log):   # xray opens it to test
+        sys.exit(23)
     sys.exit(23 if st.get("refused") or "nosuchlist" in text else 0)
 """
 
@@ -1382,6 +1387,13 @@ def selftest():
         assert "inbound-external" not in text(confdir + "/00-inbounds.json") and values("vid") == [uid]
         assert apply_settings(vless="0.0.0.0:8585")["restarted"] and values("vid") == [uid]
         ok("proxy choice, logging and the VLESS listener change value by value; the user ID stays")
+
+        # bug: Xray refused a connection log whose folder was not there
+        reply = apply_settings(acc="/var/log/xray/access.log")
+        assert reply["ok"] and values("acc") == ["/var/log/xray/access.log"], reply
+        assert os.path.isfile(box + "/var/log/xray/access.log")
+        assert apply_settings(acc="none")["restarted"]
+        ok("a connection log file is there before the configuration is tested")
 
         with open(xray_etc + "/subscriptions.txt", "w") as f:
             f.write("# mine\nmain https://sub.example/list\nlater https://sub.example/other\n")

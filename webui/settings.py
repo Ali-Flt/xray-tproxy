@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ TIMER_DROP = UNITDIR + "/xray-refresh.timer.d/" + DROP
 XRAY_DROP = UNITDIR + "/xray.service.d/" + DROP
 TELEGRAM = (ROOT + "/checkout" if ROOT else CHECKOUT) + "/telegram/config.ini"
 ACCESS_DIR = "/var/log/xray"        # the one folder the connection log may go to
+ACCESS_FILE = ACCESS_DIR + r"/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,60}"
 WG_EXAMPLE = "vpn.example.com:51820"
 FILES = (sub2xray.ROUTING, sub2xray.INBOUNDS)
 STRATEGIES = ("leastPing", "leastLoad", "random", "roundRobin")
@@ -427,7 +429,7 @@ def checked(key, value):
             refuse(key, "keep at least one network.")
         return nets
     if key == "acc":
-        if value in ("none", "") or re.fullmatch(ACCESS_DIR + r"/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,60}", value):
+        if value in ("none", "") or re.fullmatch(ACCESS_FILE, value):
             return value
         refuse(key, "write none, leave it empty, or name a file in %s." % ACCESS_DIR)
     if key == "geo":
@@ -575,6 +577,22 @@ def set_inbounds(confdir, new, ui):
     except (KeyError, TypeError, AttributeError, IndexError):
         raise Refusal("00-inbounds.json is not in the expected shape. sub2xray.py init writes it.")
     put(path, sub2xray.json_text(conf))
+
+
+def make_log(confdir):
+    """The connection log's file, before xray -test: the test opens it, and one
+    it made as root could not be written by the service."""
+    log = read_json(confdir + "/" + sub2xray.INBOUNDS, {}).get("log")
+    path = log.get("access") if isinstance(log, dict) else None
+    if not (isinstance(path, str) and re.fullmatch(ACCESS_FILE, path)):
+        return
+    os.makedirs(ROOT + ACCESS_DIR, exist_ok=True)   # root's, so xray cannot plant links in it
+    fd = os.open(ROOT + path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640)
+    try:
+        if not ROOT:
+            os.fchown(fd, pwd.getpwnam("xray").pw_uid, -1)
+    finally:
+        os.close(fd)
 
 
 def set_choice(confdir, new):
