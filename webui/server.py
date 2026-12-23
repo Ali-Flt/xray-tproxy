@@ -43,7 +43,7 @@ CLIENTS = 24        # requests served at once
 HEADERS = (
     ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; "
      "script-src 'unsafe-inline'; connect-src 'self'; form-action 'self'; "
-     "base-uri 'none'; frame-ancestors 'none'"),
+     "img-src data:; base-uri 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("Referrer-Policy", "no-referrer"),
     ("Cache-Control", "no-store"),
