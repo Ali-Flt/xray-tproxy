@@ -335,7 +335,8 @@ function pending() {
       .map(([id, on]) => ({id, on}))};
 }
 
-const proxyName = id => S.proxies.proxies.find(p => p.id === id)?.name ?? "a proxy that is not listed";
+const names = {};   // by id, for a switch whose proxy is out of the list for a while
+const proxyName = id => names[id] = S.proxies.proxies.find(p => p.id === id)?.name ?? names[id];
 
 function routing(s) {
   const d = pending(), split = s.dnsThrough !== (s.mode === "all");
