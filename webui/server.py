@@ -9,8 +9,9 @@ helper.py through a socket.
   server.py password --generate    ...or have one made and printed
   server.py selftest               a local server over plain HTTP, stubbed helper
 
-Settings are in /etc/xray/ui/ui.json: port, days (how long a sign-in lasts),
-cert and key. Forgotten password: run "password" again. Locked out after wrong
+Settings are in /etc/xray/ui/ui.json, which the page's Settings change: port,
+days (how long a sign-in lasts), cert and key. old_port is there while a new
+port waits to be opened. Forgotten password: run "password" again. Locked out after wrong
 tries: systemctl restart xray-ui.
 """
 import getpass
@@ -24,6 +25,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -36,8 +38,10 @@ HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
 COOKIE = "__Host-session"
 UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
-# What the page may send on; "apply", "proxy", "check" and "list" carry credentials.
-OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "list")
+# What the page may send on; "apply", "proxy", "check", "list", "qr" and
+# "certificate" carry credentials.
+OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "list", "wg", "qr",
+       "certificate")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
 TIMEOUT = 30        # seconds a client gets for its handshake and each read
@@ -146,27 +150,59 @@ def ask_helper(request):
             with s.makefile() as reply:
                 return json.loads(reply.readline())
     except (OSError, ValueError):
-        return {"ok": False, "lost": True, "error": "The helper did not answer. "
-                                      "On the router: journalctl -u 'xray-ui-helper@*'"}
+        return {"ok": False, "lost": True, "error": "The helper did not answer. To see why, "
+                                      "run journalctl -u 'xray-ui-helper@*' on the router."}
+
+
+def tls_context():
+    """A new one each time: a context holds a certificate for each key type, so
+    an RSA one loaded beside the router's EC one is never served."""
+    config = settings()
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(config["cert"], config["key"])
+    return tls
 
 
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     tls = None
 
-    def __init__(self, port, host=None):
-        self.throttle, self.sessions = Throttle(), Sessions()
-        self.signing_in = threading.Lock()
-        self.free = threading.BoundedSemaphore(CLIENTS)
+    def __init__(self, port, host=None, like=None):
+        """like: the page's other listener, whose sign-ins and limits this one shares."""
+        if like:
+            self.throttle, self.sessions, self.signing_in = like.throttle, like.sessions, like.signing_in
+            self.free, self.listeners, self.host = like.free, like.listeners, like.host
+            host = like.host
+        else:
+            self.throttle, self.sessions = Throttle(), Sessions()
+            self.signing_in = threading.Lock()
+            self.free = threading.BoundedSemaphore(CLIENTS)
+            self.listeners, self.host = {}, host
         if host:                        # the selftest
             super().__init__((host, port), Handler)
-            return
+        else:
+            self.listen(port)
+        self.listeners[self.server_address[1]] = self
+
+    def listen(self, port):
         try:
             self.address_family = socket.AF_INET6
             super().__init__(("::", port), Handler)
         except OSError:                 # a kernel without IPv6
             self.address_family = socket.AF_INET
             super().__init__(("0.0.0.0", port), Handler)
+
+    def open(self, port):
+        """Serve on one more port; OSError when it cannot be had."""
+        other = Server(port, like=self)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        return other
+
+    def close(self, port):
+        other = self.listeners.pop(port, None)
+        if other:
+            other.shutdown()
+            other.server_close()
 
     def server_bind(self):
         if self.address_family == socket.AF_INET6:
@@ -233,7 +269,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.reply(200, f.read(), "text/html; charset=utf-8")
         if not self.server.sessions.valid(self.token()):
             return self.fail(401, "Sign in first.")
-        if url.path in ("/api/status", "/api/proxies"):
+        if url.path == "/api/status":
+            self.moved()
+        if url.path in ("/api/status", "/api/proxies", "/api/settings"):
             return self.reply(200, ask_helper({"op": url.path.rsplit("/", 1)[1]}))
         unit = parse_qs(url.query).get("unit", [""])[0]
         if url.path == "/api/log" and unit in UNITS:
@@ -259,15 +297,49 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             self.server.sessions.end(self.token())
             return self.reply(200, {"ok": True}, extra=[("Set-Cookie", self.cookie("", 0))])
+        if self.path == "/api/password":
+            return self.password(body.get("current"), body.get("password"))
         if self.path == "/api/do" and body.get("op") in OPS:
-            return self.reply(200, ask_helper(body))
+            return self.do(body)
         self.fail(404, "Not found.")
+
+    def do(self, body):
+        wanted = body["set"].get("ui") if body["op"] == "apply" and isinstance(body.get("set"), dict) else None
+        wanted = wanted.strip() if isinstance(wanted, str) else ""      # as the helper reads it
+        port = int(wanted) if wanted.isdecimal() and len(wanted) < 6 else 0
+        opened = False
+        # Listen before the helper writes it, so a port that cannot be had changes nothing.
+        if 0 < port < 65536 and port not in self.server.listeners:
+            try:
+                self.server.open(port)
+                opened = True
+            except OSError:
+                return self.reply(200, {"ok": False, "error": "This page cannot use port %d: it is in "
+                                        "use, or below 1024." % port})
+        answer = ask_helper(body)
+        if opened and (answer.get("busy") or not (answer.get("ok") or answer.get("lost"))):
+            self.server.close(port)
+        if port and answer.get("ok") and not answer.get("busy"):
+            answer["port"] = port
+        if body["op"] == "certificate" and answer.get("ok") and Server.tls:
+            Server.tls = tls_context()      # new connections get it
+        self.reply(200, answer)
+
+    def moved(self):
+        """The page has loaded on its new port: the helper closes the old one in
+        the capture, and this closes its listener."""
+        config = settings()
+        old = config.get("old_port")
+        if old and self.server.server_address[1] == config["port"]:
+            if ask_helper({"op": "moved"}).get("ok"):
+                threading.Thread(target=self.server.close, args=(old,), daemon=True).start()
 
     @staticmethod
     def cookie(token, seconds):
         return "%s=%s; Max-Age=%d; Path=/; Secure; HttpOnly; SameSite=Strict" % (COOKIE, token, seconds)
 
-    def login(self, password):
+    def right_password(self, password, wrong):
+        """The stored password, or None after answering why not."""
         server, address = self.server, self.client_address[0]
         # One try at a time, so guesses sent together cannot all beat the count.
         with server.signing_in:
@@ -276,14 +348,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.fail(429, "Too many wrong tries.", wait=int(wait) + 1)
             stored = load(DIR + "/password", None)
             if not stored:
-                return self.fail(500, "No password is set. On the router: "
-                                      "sudo ./webui/server.py password")
+                return self.fail(500, "No password is set. Run "
+                                      "sudo ./webui/server.py password on the router.")
             if not (isinstance(password, str) and hmac.compare_digest(
                     scrypt(password, stored["salt"]), stored["hash"])):
                 server.throttle.wrong(address)
                 print("wrong password from %s" % address, file=sys.stderr, flush=True)
-                return self.fail(401, "Wrong password.", wait=int(server.throttle.wait(address)))
+                return self.fail(wrong, "Wrong password.", wait=int(server.throttle.wait(address)))
             server.throttle.right(address)
+        return stored
+
+    def password(self, current, new):
+        if not (isinstance(new, str) and 8 <= len(new) <= 200):
+            return self.reply(200, {"ok": False, "error": "Use at least 8 characters."})
+        # 200, not 401: the page would take that for being signed out.
+        if self.right_password(current, 200):
+            self.reply(200, ask_helper({"op": "password", "password": new}))
+
+    def login(self, password):
+        server = self.server
+        stored = self.right_password(password, 401)
+        if not stored:
+            return
         seconds = settings()["days"] * 86400
         token = server.sessions.start(stored["salt"], seconds)
         self.reply(200, {"ok": True}, extra=[("Set-Cookie", self.cookie(token, seconds))])
@@ -321,7 +407,13 @@ def selftest():
         def handle(self):
             request = json.loads(self.rfile.readline())
             asked.append(request)
-            self.wfile.write(b'{"ok": true}\n')
+            if request["op"] == "password":      # the helper writes it
+                set_password(request["password"])
+            if request["op"] == "certificate":   # the helper writes where they are
+                with open(box + "/ui.json", "w") as f:
+                    json.dump({"cert": request["cert"], "key": request["key"]}, f)
+            refused = request.get("set", {}).get("days") == "0"
+            self.wfile.write(b'{"ok": false}\n' if refused else b'{"ok": true}\n')
 
     with tempfile.TemporaryDirectory() as box:
         DIR = STATE = box
@@ -419,10 +511,106 @@ def selftest():
         assert status == 200 and call("GET", "/api/status", cookie=cookie.split("; ")[0])[0] == 401
         ok("a sign-in past its days is refused, though the cookie is still sent")
 
+        # The plan: "Changing this page's port keeps the old port open until the
+        # page has loaded on the new one."
+        os.remove(box + "/ui.json")
+        session = login("another password")[1].split("; ")[0]
+
+        def free_port():
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+                return s.getsockname()[1]
+
+        def answers(port):
+            try:
+                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c.request("GET", "/api/status", headers={"Cookie": session})
+                return c.getresponse().status == 200
+            except OSError:
+                return False
+
+        first, second = server.server_address[1], free_port()
+        with open(box + "/ui.json", "w") as f:
+            json.dump({"port": first}, f)
+        _, _, data = call("POST", "/api/do", {"op": "apply", "set": {"ui": str(second), "days": "0"}}, session)
+        assert not json.loads(data)["ok"] and second not in server.listeners, data
+        with socket.socket() as taken:
+            taken.bind(("127.0.0.1", 0))
+            taken.listen()
+            del asked[:]
+            _, _, data = call("POST", "/api/do", {"op": "apply",
+                              "set": {"ui": "%d " % taken.getsockname()[1]}}, session)
+            assert "cannot use port" in json.loads(data)["error"] and not asked, (data, asked)
+        # bug: a port typed with a space was saved and never opened
+        _, _, data = call("POST", "/api/do", {"op": "apply", "set": {"ui": "%d " % second}}, session)
+        assert json.loads(data)["port"] == second, data
+        assert answers(first) and answers(second)
+        ok("a new port is served beside the old one, and one that cannot be had changes nothing")
+
+        with open(box + "/ui.json", "w") as f:       # as the helper leaves it
+            json.dump({"port": second, "old_port": first}, f)
+        del asked[:]
+        assert answers(first) and not any(a["op"] == "moved" for a in asked), asked
+        assert answers(second) and any(a["op"] == "moved" for a in asked), asked
+        deadline = time.monotonic() + 10
+        while answers(first) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not answers(first) and answers(second)
+        ok("the old port closes once the page has loaded on the new one")
+        server.close(second)
+        os.remove(box + "/ui.json")
+        server = serve()
+
+        def change(current, new):
+            _, _, data = call("POST", "/api/password", {"current": current, "password": new}, session)
+            return json.loads(data)
+
+        del asked[:]
+        assert not change("wrong", "a brand new one")["ok"] and not change("another password", "short")["ok"]
+        assert not asked, asked
+        assert change("another password", "a brand new one") == {"ok": True}
+        assert call("GET", "/api/status", cookie=session)[0] == 401
+        assert login("a brand new one")[0] == 200
+        ok("the password changes only with the current one, and signs every device out")
+        set_password("another password")
+
+        # bug: your own RSA certificate was not served beside the router's EC one
+        def made(name, *kind):
+            pair = box + "/%s.crt" % name, box + "/%s.key" % name
+            subprocess.run(["openssl", "req", "-x509", "-nodes", "-days", "2", "-subj", "/CN=" + name,
+                            "-newkey", *kind, "-out", pair[0], "-keyout", pair[1]],
+                           check=True, capture_output=True)
+            return pair
+
+        routers = made("router", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1")
+        own = made("own", "rsa:2048")
+        with open(box + "/ui.json", "w") as f:
+            json.dump({"cert": routers[0], "key": routers[1]}, f)
+        session = login("another password")[1].split("; ")[0]
+        Server.tls = tls_context()
+        address = ("127.0.0.1", server.server_address[1])
+
+        def served():
+            return ssl.PEM_cert_to_DER_cert(ssl.get_server_certificate(address))
+
+        def der(pair):
+            with open(pair[0]) as f:
+                return ssl.PEM_cert_to_DER_cert(f.read())
+
+        assert served() == der(routers)
+        c = http.client.HTTPSConnection(*address, timeout=10, context=ssl._create_unverified_context())
+        c.request("POST", "/api/do", json.dumps({"op": "certificate", "cert": own[0], "key": own[1]}),
+                  {"Cookie": session, "Content-Type": "application/json",
+                   "Origin": "https://%s:%d" % address})
+        assert c.getresponse().status == 200
+        assert served() == der(own)
+        Server.tls = None
+        os.remove(box + "/ui.json")
+        ok("a certificate you give is the one served from then on")
+
         # bug: a change whose answer was lost was reported as refused
         stub.shutdown()
         stub.server_close()
-        os.remove(box + "/ui.json")
         session = login("another password")[1].split("; ")[0]
         _, _, data = call("POST", "/api/do", {"op": "apply"}, session)
         assert json.loads(data)["lost"] is True, data
@@ -445,12 +633,17 @@ def main():
         sys.exit("usage: %s [password [--generate]|selftest]   (--help for the rest)" % sys.argv[0])
     else:
         config = settings()
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(config["cert"], config["key"])
+        Server.tls = tls_context()
         server = Server(config["port"])
-        server.tls = tls
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        if config.get("old_port"):
+            try:
+                server.open(config["old_port"])
+            except OSError:
+                print("port %d is taken" % config["old_port"], file=sys.stderr, flush=True)
         print("serving https on port %d" % config["port"], flush=True)
-        server.serve_forever()
+        # not one listener's thread: the old port's is closed once the new one loads
+        threading.Event().wait()
 
 
 if __name__ == "__main__":

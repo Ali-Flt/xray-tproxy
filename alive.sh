@@ -19,7 +19,7 @@
 # needed and the window widens with time rather than patience.
 #
 # ⚠ This works only while xray logs to STDOUT, which is what makes journald the
-#   log. Setting log.access/log.error to file paths in 00-inbounds.json sends
+#   log. Setting log.error to a file path in 00-inbounds.json sends
 #   the observatory's verdicts there instead, journalctl goes quiet, and every
 #   run here reports a pool in which nothing has ever failed. That is the one
 #   outcome this tool cannot tell apart from a broken grep, so it is called out

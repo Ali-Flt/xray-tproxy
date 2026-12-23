@@ -24,12 +24,17 @@
 #   XRAY_CONFDIR=conf                   ./conf, same var+default as sub2xray.py
 #   WG_CONF_NAME=05-wireguard.json      this script's file within it
 #   XRAY_CONF=$XRAY_CONFDIR/$WG_CONF_NAME   set directly to override both
-#   WG_STATE=$HOME/.local/share/wg-peer   keys + generated confs
+#   WG_STATE=/etc/xray/wg-peer          keys + generated confs, where install.sh
+#                                       made it and you may write to it, else
+#                                       $HOME/.local/share/wg-peer
 #   WG_ENDPOINT=vpn.example.com:51820   what the phone dials
 #   WG_DNS=1.1.1.1
 #   WG_SUBNET=10.100.0                  server is .1, peers .2+
 #   WG_PORT=51820                       wireguard listen port (init/seed only)
 #   XRAY_UNIT=xray                      systemd unit to restart after a change
+#
+# WG_ENDPOINT, WG_DNS, WG_SUBNET and WG_PORT that are not set are read from
+# /etc/xray/wg-peer.env, which the web page writes (WG_ENV names another file).
 #
 # One xray: $XRAY_CONF lives INSIDE the sub2xray confdir, so
 # `xray run -confdir /etc/xray/conf` serves socks, http and wireguard from one
@@ -67,7 +72,22 @@ set -euo pipefail
 XRAY_CONFDIR="${XRAY_CONFDIR:-conf}"
 WG_CONF_NAME="${WG_CONF_NAME:-05-wireguard.json}"
 XRAY_CONF="${XRAY_CONF:-$XRAY_CONFDIR/$WG_CONF_NAME}"
-WG_STATE="${WG_STATE:-$HOME/.local/share/wg-peer}"
+# The selftest must not take anything from the machine it runs on.
+# WG_ROOT is for the selftest.
+WG_ENV="${WG_ENV:-${WG_ROOT:-}/etc/xray/wg-peer.env}"
+if [[ "${1:-}" == selftest ]]; then
+  WG_ENV=/dev/null WG_STATE="${WG_STATE:-/nonexistent}"
+elif [[ -f "$WG_ENV" ]]; then
+  while IFS='=' read -r key value; do
+    case "$key" in WG_ENDPOINT|WG_DNS|WG_SUBNET|WG_PORT)
+      [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value" ;;
+    esac
+  done < "$WG_ENV"
+fi
+if [[ -z "${WG_STATE:-}" ]]; then
+  WG_STATE="${WG_ROOT:-}/etc/xray/wg-peer"
+  [[ -d $WG_STATE && -w $WG_STATE ]] || WG_STATE="$HOME/.local/share/wg-peer"
+fi
 WG_ENDPOINT="${WG_ENDPOINT:-vpn.example.com:51820}"
 WG_DNS="${WG_DNS:-1.1.1.1}"
 WG_SUBNET="${WG_SUBNET:-10.100.0}"
@@ -427,6 +447,23 @@ selftest() {
   if ( cmd_regen nosuch ) >/dev/null 2>&1; then
     echo "FAIL: regen accepted unknown peer" >&2; exit 1
   fi
+
+  # --- settings from the page's wg-peer.env, and the keys where install.sh puts them ---
+  local root="$d/root" self; self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  mkdir -p "$root/etc/xray/wg-peer" "$d/home"
+  printf 'WG_ENDPOINT=router.example:443\nWG_DNS=9.9.9.9\n' > "$root/etc/xray/wg-peer.env"
+  as_user() { env -u WG_ENV -u WG_STATE -u WG_ENDPOINT -u WG_DNS WG_ROOT="$root" HOME="$d/home" "$@"; }
+  as_user "$self" add frank >/dev/null 2>&1
+  grep -qx "Endpoint = router.example:443" "$root/etc/xray/wg-peer/peers/frank.conf" \
+    && grep -qx "DNS = 9.9.9.9" "$root/etc/xray/wg-peer/peers/frank.conf" \
+    || { echo "FAIL: wg-peer.env or /etc/xray/wg-peer was not used" >&2; exit 1; }
+  as_user WG_DNS=8.8.8.8 "$self" add grace >/dev/null 2>&1
+  grep -qx "DNS = 8.8.8.8" "$root/etc/xray/wg-peer/peers/grace.conf" \
+    || { echo "FAIL: wg-peer.env replaced a value that was given" >&2; exit 1; }
+  rm -rf "$root/etc/xray/wg-peer"
+  as_user "$self" add heidi >/dev/null 2>&1
+  [[ -f "$d/home/.local/share/wg-peer/peers/heidi.conf" ]] \
+    || { echo "FAIL: without /etc/xray/wg-peer the keys did not go to the home folder" >&2; exit 1; }
 
   rm -rf "$d"
   echo "selftest ok"
