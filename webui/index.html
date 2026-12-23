@@ -53,7 +53,7 @@ section{background:var(--s);border:1px solid var(--ln);border-radius:6px;padding
 .st.bad{color:var(--bad)}.st.idle{color:var(--mut)}
 .note{border-radius:6px;padding:11px 14px;margin:0 0 14px;background:var(--oks);border:1px solid var(--ok)}.note.bad{background:var(--bads);border-color:var(--bad)}
 .top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}.top .r{margin-inline-start:auto;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
-.note .top{margin:8px 0 0}
+.note .top{margin:8px 0 0}.note a{color:inherit}
 .seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--ln);border-radius:5px;overflow:hidden;background:var(--s2);gap:1px}
 .seg button{border:0;border-radius:0;background:none;color:var(--mut)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--s)}
@@ -82,6 +82,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fld .v{grid-row:1/span 3;grid-column:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.fld .v>input,.fld .v>select{flex:1;min-width:0;width:auto}
 .fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
 .fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
+.fld .add{flex:1}#suburl{flex-grow:3}
 #pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
 .qr{justify-self:start;width:min(280px,100%);height:auto;border-radius:6px;border:1px solid var(--ln)}
 .fixed{grid-template-columns:minmax(0,1fr)}
@@ -421,8 +422,8 @@ function subscriptionRows() {
       el("div", {className: "v"}, sw, remove), el("div", {className: "h", textContent: sub.url}));
   });
   const form = el("form", {className: "add", id: "addsub"},
-    el("input", {id: "subname", placeholder: "Name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
-    el("input", {id: "suburl", placeholder: "https://", autocapitalize: "off", spellcheck: false}),
+    el("input", {id: "subname", placeholder: "Name", ariaLabel: "Subscription name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
+    el("input", {id: "suburl", placeholder: "https://", ariaLabel: "Subscription address", autocapitalize: "off", spellcheck: false}),
     el("button", {textContent: "Add subscription"}));
   $("#pane").dataset.subs = names.join(" ");
   return [...rows.length ? rows : [el("p", {className: "m", textContent: "None."})],
@@ -456,7 +457,7 @@ function deviceRows() {
   if (data.missing.length) return [...rows, el("p", {className: "m lead",
     textContent: `To add devices, install ${data.missing.join(", ")} on the router.`})];
   const form = el("form", {className: "add", id: "adddev"},
-    el("input", {id: "devname", placeholder: "Device name", "ariaLabel": "Device name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
+    el("input", {id: "devname", placeholder: "Device name", ariaLabel: "Device name", autocapitalize: "off", spellcheck: false, maxLength: 24}),
     el("button", {textContent: S.busy === "wg" ? "Working" : "Add device", disabled: busy}));
   return [...rows, el("div", {className: "fld wide"}, el("div", {className: "v"}, form),
     el("div", {className: "h", textContent: "Adding or removing a device restarts xray right away, so connections drop for a few seconds."}))];
