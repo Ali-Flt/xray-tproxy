@@ -60,6 +60,7 @@ Treat a downloaded log as a secret.
 
 The switch changes two rules in `10-routing.json` together: the one for `dns-direct` and the one for the `tcp,udp` network.
 Both say `"outboundTag": "direct"` for only the listed sites, and `"balancerTag": "lb"` for everything.
+With only the listed sites, their names are looked up through the proxies and every other name directly.
 While everything uses the proxies, a `dns-nodes` DNS server and its rule look up the host names of the proxy servers and subscriptions directly.
 Without them a router with its own DNS service could not find the proxies, and would stay offline.
 `sub2xray.py pool` and every refresh keep those names current.
@@ -206,6 +207,11 @@ That leaves port 22 alone. In `selective` mode it still goes direct, because ssh
 In both modes ads are blocked and torrents go direct.
 Xray can match a peer's traffic to these rules only when the WireGuard inbound has `sniffing`, which `wg-peer.sh add` and `regen` put there if it is missing.
 
+**With only the listed sites on the pool, every other name needs `8.8.8.8`.** It is looked up directly, at `https://8.8.8.8/dns-query`.
+On a network that blocks that address, no unlisted site opens.
+Put another DNS-over-HTTPS server in the `address` of `dns-direct` in `10-routing.json`, then restart xray.
+The web page and every refresh keep that edit; `init --force` does not.
+
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
 **Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` lists more sources, with the overlap between them measured.
@@ -274,6 +280,10 @@ In `selective` mode an older checkout sent the listed sites of WireGuard peers o
 From then on the rules for ads and torrents apply to peers too.
 Run `regen` the way you ran `add`, with the same `WG_ENDPOINT` and `WG_DNS`, because it writes both into the stored client files.
 Nothing changes on the devices.
+
+An older checkout looked up the names of unlisted sites through the pool first, and directly only when that failed.
+Step 3 corrects that, and step 4 puts it into effect.
+To keep your own `10-routing.json`, add `"skipFallback": true` to its `dns-proxied` server instead, and restart xray.
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
 Run step 4 again and repeat the test: step 4 now skips the links the new Xray refuses, and it keeps the old pool when no subscription answers.

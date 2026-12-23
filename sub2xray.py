@@ -924,6 +924,11 @@ def dns_conf(domains):
     the other server goes through the balancer too, so the scope stays, ready
     for a switch back.
 
+    ⚠ The list alone does not keep other names away from that server. Xray asks
+    the servers whose list has the name, and then every server without
+    `skipFallback`, in order. So the proxied server has `skipFallback`, and the
+    direct one must not: it is what a listed name falls through to.
+
     ⚠ The rules that read these tags need `"type": "field"`. Without it the rule
     is not a field rule and never matches, which is a silent no-op: the tag
     looks wired up and the queries go out the catch-all.
@@ -955,7 +960,7 @@ def dns_conf(domains):
     """
     proxied = {"address": "https://1.1.1.1/dns-query", "tag": "dns-proxied"}
     if domains:
-        proxied["domains"] = domains
+        proxied.update(domains=domains, skipFallback=True)
     return {
         "queryStrategy": "UseIPv4",
         "servers": [proxied, {"address": "https://8.8.8.8/dns-query",
@@ -2129,6 +2134,16 @@ def _selftest():
             rule["balancerTag"] = "lb"
     assert full == want
     assert sum(r.get("balancerTag") == "lb" for r in full["routing"]["rules"]) == 5
+    # bug: a name that is not listed was looked up through the proxies first.
+    # Xray asks the servers whose list has the name, then each without skipFallback.
+    def asked(conf, listed):
+        servers = conf["dns"]["servers"]
+        first = [s["tag"] for s in servers if listed and "domains" in s]
+        return first + [s["tag"] for s in servers
+                        if s["tag"] not in first and not s.get("skipFallback")]
+    for conf in (sel, full):
+        assert asked(conf, listed=False) == ["dns-direct"], conf["dns"]
+        assert asked(conf, listed=True) == ["dns-proxied", "dns-direct"], conf["dns"]
     # an empty list leaves no rule that matches on nothing
     bare = routing_conf("3m", "full", [])
     assert not any("domain" in r and r.get("balancerTag") for r in bare["routing"]["rules"])

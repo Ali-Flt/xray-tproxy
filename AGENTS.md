@@ -47,6 +47,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The page must not start with, stop with or depend on `xray.service`.
 - The page finds the rules it changes by their shape (`switched_rules` and `sites_rule` in `sub2xray.py`). `init` must keep writing that shape.
 - The helper and `refresh.sh` change the confdir under `/run/xray-conf.lock`. `refresh.sh` releases it while it waits.
+- The `dns-proxied` server needs `skipFallback`, or xray asks it first for every name that is not listed too, without any error. `dns-direct` must not have it, because listed names fall back to it.
 - While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
