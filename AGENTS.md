@@ -39,7 +39,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 
 ## Invariants that are easy to break
 
-- Logging stays on stdout. Pointing xray's log at a file makes `alive.sh` report a pool where nothing ever fails.
+- The error log stays on stdout. Pointing `log.error` at a file makes `alive.sh` report a pool where nothing ever fails.
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.

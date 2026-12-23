@@ -2,10 +2,12 @@
 """The one part of the web page that runs as root.
 
 xray-ui-helper.socket starts it once per request: one JSON line in, one out.
-It knows a fixed list of requests and takes no command from any. The only paths\nit takes are the geo folder and the connection log, each checked.
+It knows a fixed list of requests and takes no command from any. The only paths
+it takes are the geo folder and the connection log, each checked.
 
   helper.py             answer the request on stdin
-  helper.py selftest    stubbed systemctl, nft, ip, ss, journalctl and xray
+  helper.py selftest    stubbed systemctl, nft, ip, ss, journalctl, xray, docker,
+                        wg and qrencode; needs jq
 """
 import base64
 import configparser
