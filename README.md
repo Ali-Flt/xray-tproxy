@@ -103,7 +103,7 @@ sudo -E ./alive.sh                          # what is failing, report only
 sudo -E ./alive.sh --prune                  # ...and delete it
 sudo -E ./sub2xray.py export                # the pool, back as URIs, on stdout
 sudo -E ./sub2xray.py pool --name x sub.txt # add a pool by hand
-WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
+sudo -E WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer + QR
 ```
 
 Every script has `--help` and a hermetic `selftest` that needs no service and no network. The two services have a test of their own, `systemd/selftest.sh`, which needs Docker.
@@ -177,6 +177,10 @@ That leaves port 22 alone. In `selective` mode it still goes direct, because ssh
 
 **`geosite:`/`geoip:` rules need the `.dat` files**, and a missing or misspelled one is a hard startup failure. `xray.service` sets `XRAY_LOCATION_ASSET=/usr/share/xray`; Debian and the official installer use `/usr/local/share/xray`. The files bundled with current Xray releases hold fewer lists than before: most country codes are gone from `geoip.dat`, and `geosite:category-ads-all` is much shorter, so fewer ads are blocked. Every list this project writes itself is still there; run `xray -test` if you added your own.
 
+**The routing rules apply to WireGuard peers too.** In `selective` mode their listed sites leave through the pool and the rest goes direct.
+In both modes ads are blocked and torrents go direct.
+Xray can match a peer's traffic to these rules only when the WireGuard inbound has `sniffing`, which `wg-peer.sh add` and `regen` put there if it is missing.
+
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
 **Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` lists more sources, with the overlap between them measured.
@@ -219,6 +223,9 @@ A host with non-ASCII letters is skipped too, unless the link already gives it i
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.
 
+Xray 26.3.27 ignores `ipsExcluded` in the WireGuard inbound.
+There a peer reaches a LAN server by its address, but not always by its name.
+
 Xray 26.12.22 warns that `finalRules` and the `blackhole` outbound will be removed.
 Both are kept on purpose: older Xray ignores their replacement and would let blocked traffic out.
 
@@ -232,10 +239,16 @@ git pull                                    # 1. this checkout
 sudo ./install.sh --force-units             # 2. the services and the ruleset
 export XRAY_CONFDIR=/etc/xray/conf
 sudo -E ./sub2xray.py init --force          # 3. with the options you used the first time
+sudo -E WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh regen   # only if you have WireGuard peers
 sudo /usr/local/bin/xray-refresh            # 4. rebuilds the pool; takes minutes
                                             # 5. now upgrade Xray itself, then:
 sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 ```
+
+In `selective` mode an older checkout sent the listed sites of WireGuard peers out directly, and `regen` corrects that.
+From then on the rules for ads and torrents apply to peers too.
+Run `regen` the way you ran `add`, with the same `WG_ENDPOINT` and `WG_DNS`, because it writes both into the stored client files.
+Nothing changes on the devices.
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
 Run step 4 again and repeat the test: step 4 now skips the links the new Xray refuses, and it keeps the old pool when no subscription answers.

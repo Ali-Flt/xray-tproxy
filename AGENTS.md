@@ -43,6 +43,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
 - The helper takes only the requests it names, checks every value and never takes a command or a path. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
+- The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
 - The page must not start with, stop with or depend on `xray.service`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
