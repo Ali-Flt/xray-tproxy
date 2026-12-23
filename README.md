@@ -121,7 +121,7 @@ The page runs as the account `xray-ui`, which has no rights.
 Whatever needs root it asks of `webui/helper.py`, which knows a short fixed list of requests.
 
 The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh` again after `git pull`.
-A proxy you turned off with the page's switch stays off through that, and so does the whole proxy.
+If you turned xray-tproxy off on the page, it stays off through that, and so does every proxy you turned off.
 The number of days and the paths of your own certificate and key (`cert`, `key`) are in `/etc/xray/ui/ui.json`.
 Restart `xray-ui` after editing it.
 The account `xray-ui` must be able to read both files.

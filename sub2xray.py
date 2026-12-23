@@ -115,10 +115,10 @@ ROUTING = "10-routing.json"      # sub2xray init
 # this one and never rewrites it - otherwise the edit-then-apply flow would
 # reset the very list it is applying. Not .json, because -confdir would then
 # try to parse it as config.
+DOMAINS = "domains.txt"          # yours to edit; seeded if missing
 MANUAL = "60-manual.json"        # your own proxies; never pruned or published
 MANUAL_PREFIX = TAG_PREFIX + "-manual-"
 DISABLED = "disabled.json"       # proxies turned off, beside the confdir
-DOMAINS = "domains.txt"          # yours to edit; seeded if missing
 # The DNS server that looks the proxies' own names up directly when everything
 # goes through the proxies; without it those lookups wait for a proxy.
 NODES = "dns-nodes"
@@ -1150,7 +1150,7 @@ def free_tags(prefix, taken):
     return (tag for tag in (f"{prefix}-{n}" for n in itertools.count(1)) if tag not in taken)
 
 
-def leave_out(outbounds, pool, disabled):
+def leave_out(outbounds, disabled):
     """A fetched pool without the proxies that are turned off.
 
     Their tags stay reserved, so each can come back under its own name.
@@ -2929,7 +2929,7 @@ if __name__ == "__main__":
         outbounds = build(src, args.name, xray)["outbounds"]
         # Before --limit, so a proxy that is off takes none of its places.
         disabled = read_disabled(args.disabled or disabled_path(args.outdir))
-        outbounds, left = leave_out(outbounds, args.name, disabled)
+        outbounds, left = leave_out(outbounds, disabled)
         if left:
             print(f"left out {left} node(s) that are turned off", file=sys.stderr)
         # Named, not silent. Dropping most of a subscription without a word is
