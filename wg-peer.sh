@@ -131,7 +131,8 @@ ensure_server_key() {
     fi
     wg pubkey < "$WG_STATE/server.key" > "$WG_STATE/server.pub"
   else
-    chmod 600 "$WG_STATE/server.key"     # older versions saved an adopted key readable
+    # older versions saved an adopted key readable; root may own it after a sudo run
+    chmod 600 "$WG_STATE/server.key" || true
   fi
   # splice the key into the config whenever it's missing or still a placeholder
   # (covers fresh config against an existing state key - e.g. re-init)
