@@ -9,6 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
+A web page turns the proxy and the schedule on and off, starts a refresh and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -18,6 +19,10 @@ The README is the user-facing guide. Read it before changing anything.
 |---|---|
 | `install.sh`, `uninstall.sh` | put the systemd units, the nftables ruleset and the policy route in place, and take them out again. Both run as root. |
 | `nftables.conf` | the capture ruleset. Owns one table, `ip xray`. |
+| `capture.nft` | the values the ruleset includes. Installed once, then the user's. |
+| `webui/server.py`, `webui/index.html` | the web page. Runs as `xray-ui`, which has no rights. |
+| `webui/helper.py` | the only part of the page that runs as root, once per request. |
+| `systemd/xray-ui*` | the page's service, and the socket that starts the helper. |
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
 | `systemd/selftest.sh` | runs those two units in throwaway containers and checks that. |
@@ -36,7 +41,9 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - Logging stays on stdout. Pointing xray's log at a file makes `alive.sh` report a pool where nothing ever fails.
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
-- The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently.
+- The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
+- The helper takes only the requests it names, checks every value and never takes a command or a path. It must not pass on xray's own error text.
+- The page must not start with, stop with or depend on `xray.service`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
 - One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.
@@ -46,7 +53,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 
 ## Safe checks
 
-Never run `install.sh`, `uninstall.sh`, `refresh.sh`, `alive.sh`, `wg-peer.sh` or `nftables.conf` against a real host.
+Never run `install.sh`, `uninstall.sh`, `refresh.sh`, `alive.sh`, `wg-peer.sh`, `webui/helper.py` (other than its selftest) or `nftables.conf` against a real host.
 Those scripts change routing, firewall rules, systemd units, and files in `/etc/xray`.
 A mistake can cut off the machine's own network connections.
 Do not start `xray`, `xray-nftables`, or the Telegram container on a machine that carries real traffic.
@@ -55,11 +62,13 @@ Checks that touch nothing outside the working copy:
 
 ```sh
 bash -n install.sh uninstall.sh refresh.sh alive.sh wg-peer.sh   # syntax
-python3 -m py_compile sub2xray.py telegram/bot.py                # syntax
+python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
 ./refresh.sh selftest      # stubs systemctl, curl, journalctl and xray
 ./alive.sh selftest        # stubs journalctl
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
+python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl and xray
+python3 webui/server.py selftest   # a local server with a stubbed helper
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q
 systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in containers, keeps their image
@@ -68,7 +77,7 @@ systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in con
 `wg-peer.sh selftest` needs `wg`, `jq` and `qrencode`.
 `python3 sub2xray.py selftest --xray PATH` also loads every supported link type into a real xray binary, and checks that links it refuses are skipped. It runs `xray -test` only, starts no service, and needs the geo `.dat` files beside the binary or in `XRAY_LOCATION_ASSET`.
 Run it when a change touches the generated config, and against each new Xray release.
-`nftables.conf` can be syntax-checked with `unshare -rn nft -c -f` on a copy, after replacing `$XRAY_USER` with a user that exists, because `meta skuid` needs a real user at parse time.
+`nftables.conf` can be syntax-checked with `unshare -rn nft -c -f` on a copy. In the copy, point its `include` at a copy of `capture.nft` whose `XRAY_USER` is a user that exists, because `meta skuid` needs a real user at parse time.
 Run any check that needs an edited script in a scratch copy, never in the checkout.
 
 ## Editing rules

@@ -1,0 +1,13 @@
+[Unit]
+Description=One request from the xray-tproxy web page
+CollectMode=inactive-or-failed
+
+[Service]
+# A link into the checkout, like xray-refresh, hence read-only and not true.
+ExecStart=/usr/local/bin/xray-ui-helper
+StandardInput=socket
+StandardError=journal
+ProtectHome=read-only
+NoNewPrivileges=true
+# The page asks every few seconds; without this each time is two journal lines.
+LogLevelMax=notice

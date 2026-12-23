@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # uninstall - undo install.sh, and leave the network working.
 #
-#   sudo ./uninstall.sh           units, ruleset and routing. Keeps your config
+#   sudo ./uninstall.sh           units, ruleset, routing, the web page and its
+#                                 account. Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
-#                                 list and the xray user
+#                                 list, the page's password and certificate,
+#                                 and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root
 #
@@ -40,6 +42,7 @@ UNITS="$ROOT/usr/lib/systemd/system"
 CONF="$ROOT/etc/xray"
 STATE="$ROOT/var/lib/xray"
 LINK="$ROOT/usr/local/bin/xray-refresh"
+PAGE_UNITS=(xray-ui.service xray-ui-helper.socket)
 
 PURGE=0; RUNTEST=0
 for a in "$@"; do case "$a" in
@@ -84,6 +87,19 @@ still_loaded() {
 }
 
 remove_files() {
+  # After the capture, so the page stays reachable for as long as it might not
+  # come down.
+  say "removing the web page"
+  systemctl disable --now "${PAGE_UNITS[@]}" >/dev/null 2>&1 || true
+  rm -f "$UNITS/xray-ui.service" "$UNITS/xray-ui-helper.socket" \
+        "$UNITS/xray-ui-helper@.service" "$ROOT/usr/local/bin/xray-ui-helper"
+  rm -rf "$ROOT/usr/local/lib/xray-ui" "$ROOT/var/lib/xray-ui" "$ROOT/run/xray-ui"
+  rm -f "$ROOT/run/xray-ui.lock"
+  # The account's numbers can go to another account later; these files must not
+  # go with them.
+  [[ ! -d "$CONF/ui" ]] || chgrp -R "$(id -g)" "$CONF/ui"
+  userdel xray-ui >/dev/null 2>&1 || true
+
   say "removing units and the launcher"
   rm -f "$UNITS/xray.service" "$UNITS/xray-nftables.service" \
         "$UNITS/xray-refresh.service" "$UNITS/xray-refresh.timer" "$LINK"
@@ -146,6 +162,15 @@ seed() {
         "$work/root/usr/local/bin/xray-refresh" \
         "$work/root/etc/xray/conf/50-pool-x-01.json" \
         "$work/root/var/lib/xray/working.txt"
+  mkdir -p "$work/root/usr/local/lib/xray-ui" "$work/root/etc/xray/ui" \
+           "$work/root/var/lib/xray-ui"
+  touch "$work/root/usr/lib/systemd/system/xray-ui.service" \
+        "$work/root/usr/lib/systemd/system/xray-ui-helper.socket" \
+        "$work/root/usr/lib/systemd/system/xray-ui-helper@.service" \
+        "$work/root/usr/local/bin/xray-ui-helper" \
+        "$work/root/usr/local/lib/xray-ui/server.py" \
+        "$work/root/etc/xray/ui/password" \
+        "$work/root/var/lib/xray-ui/sessions.json"
 }
 run() { env UNINSTALL_ROOT="$work/root" "$SELF" "$@"; }
 
@@ -155,6 +180,18 @@ out=$(run) || die "a plain uninstall exited non-zero: $out"
 [[ ! -e "$work/root/usr/lib/systemd/system/xray-refresh.timer" ]] || die "the timer survived"
 [[ ! -e "$work/root/usr/local/bin/xray-refresh" ]] || die "the launcher survived"
 ok "units and the launcher are removed"
+
+# install.sh adds the web page, so uninstall.sh removes it.
+for f in usr/lib/systemd/system/xray-ui.service usr/lib/systemd/system/xray-ui-helper.socket \
+         usr/lib/systemd/system/xray-ui-helper@.service usr/local/bin/xray-ui-helper \
+         usr/local/lib/xray-ui var/lib/xray-ui; do
+  [[ ! -e "$work/root/$f" ]] || die "$f survived"
+done
+grep -q 'userdel xray-ui' "$CALLS" || die "the page's account survived"
+[[ -f "$work/root/etc/xray/ui/password" ]] || die "the password was deleted without --purge"
+(( $(at 'nft delete table') < $(at 'systemctl disable --now xray-ui') )) \
+  || die "the page was stopped before the capture was gone: $(cat "$CALLS")"
+ok "the page and its account go after the capture, and its password stays"
 
 # ⚠ THE ORDER. Removing the units first would strip the ExecStopPost that is the
 # only other thing able to unload the ruleset, leaving marked packets routed
@@ -167,7 +204,7 @@ ok "the capture is torn down before anything is deleted"
 
 [[ -f "$work/root/etc/xray/conf/50-pool-x-01.json" ]] || die "the confdir was deleted without --purge"
 [[ -f "$work/root/var/lib/xray/working.txt" ]] || die "the published list was deleted without --purge"
-grep -q userdel "$CALLS" && die "the user was removed without --purge"
+grep -qx 'userdel xray' "$CALLS" && die "the user was removed without --purge"
 grep -q 'kept ' <<<"$out" || die "it did not say what it kept: $out"
 ok "credentials and config are kept unless --purge says otherwise"
 
@@ -175,7 +212,7 @@ seed
 out=$(run --purge) || die "--purge exited non-zero: $out"
 [[ ! -e "$work/root/etc/xray" ]] || die "--purge left the confdir"
 [[ ! -e "$work/root/var/lib/xray" ]] || die "--purge left the published list"
-grep -q 'userdel xray' "$CALLS" || die "--purge left the user"
+grep -qx 'userdel xray' "$CALLS" || die "--purge left the user"
 ok "--purge deletes the confdir, the published list and the user"
 
 # A teardown that did not take must stop the run WITH THE UNITS INTACT: their

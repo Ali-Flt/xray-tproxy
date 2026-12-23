@@ -1,0 +1,12 @@
+[Unit]
+Description=Requests from the xray-tproxy web page
+
+[Socket]
+ListenStream=/run/xray-ui/helper.sock
+SocketUser=xray-ui
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+
+[Install]
+WantedBy=sockets.target
