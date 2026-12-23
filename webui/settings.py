@@ -132,8 +132,11 @@ class Refusal(Exception):
 
 
 def run(*cmd, env=None, stdin=None):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", input=stdin,
-                          env=env and {**os.environ, **env})
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", input=stdin,
+                              env=env and {**os.environ, **env})
+    except FileNotFoundError:       # docker and qrencode need not be installed
+        return subprocess.CompletedProcess(cmd, 127, "", "")
 
 
 def systemctl(*args):

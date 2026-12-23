@@ -1440,6 +1440,16 @@ def selftest():
             assert not apply_settings(tcap=bad)["ok"] and everything() == before, bad
         ok("Telegram settings keep the comments, never send a secret back, and restart the container")
 
+        # bug: on a router without Docker the helper crashed after saving
+        os.rename(box + "/bin/docker", box + "/docker.kept")
+        with open(box + "/bin/docker", "w") as f:       # fails to start, as a missing one does
+            f.write("#!/nonexistent\n")
+        os.chmod(box + "/bin/docker", 0o755)
+        reply = apply_settings(tint="900")
+        assert reply["ok"] and "did not restart" in reply["note"], reply
+        os.replace(box + "/docker.kept", box + "/bin/docker")
+        ok("without Docker the settings are saved and the page says the container did not restart")
+
         def filed(name, content, base=None):
             base = base or {f["name"]: f["base"] for f in ask({"op": "settings"})["files"]}[name]
             return ask({"op": "apply", **nothing(), "files": [{"name": name, "text": content, "base": base}]})
