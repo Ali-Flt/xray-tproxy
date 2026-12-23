@@ -11,8 +11,10 @@
 #                           missing. Restores the config from $WG_STATE and the
 #                           client .conf files from the config, in that order.
 #                           Also how a changed WG_ENDPOINT/WG_DNS reaches peers
-#                           that already exist. Keys and addresses are never
-#                           changed, so every peer keeps working.
+#                           that already exist, and how an inbound from an older
+#                           checkout gets the sniffing that domain rules need.
+#                           Keys and addresses are never changed, so every peer
+#                           keeps working.
 #   wg-peer remove <name>   drop peer from config + delete its files
 #   wg-peer list            show peers (ip + pubkey) from the config
 #   wg-peer qr <name>       re-print an existing peer's QR
@@ -139,6 +141,16 @@ ensure_server_key() {
   fi
 }
 
+# Without sniffing no domain rule matches a peer's traffic. ipsExcluded keeps LAN
+# servers reachable by name: the sniffed name would replace the address, and the
+# geoip:private rule would miss it. Xray 26.3.27 ignores ipsExcluded.
+ensure_sniffing() {
+  jq -e '.inbounds[]|select(.protocol=="wireguard")|has("sniffing")' "$XRAY_CONF" >/dev/null && return
+  edit_conf '(.inbounds[]|select(.protocol=="wireguard")|.sniffing)
+      = {"enabled":true,"destOverride":["http","tls"],"ipsExcluded":["geoip:private"]}'
+  echo "sniffing is on for the wireguard inbound - peers follow the domain rules once xray restarts" >&2
+}
+
 # Writes only when the content would actually differ, so "rewrote" in the output
 # means something changed. Returns 1 when it left the file alone.
 # Mode 600: this file carries the peer's private key, same as the .key beside it.
@@ -217,6 +229,7 @@ cmd_add() {
   [[ -f "$WG_STATE/peers/$name.key" ]] && { echo "peer already exists: $name" >&2; exit 1; }
   ensure_base
   ensure_server_key
+  ensure_sniffing
   adopt_peers                      # else a reseeded config silently loses everyone
   ip=$(next_ip)
   (umask 077; wg genkey > "$WG_STATE/peers/$name.key")
@@ -259,6 +272,7 @@ cmd_regen() {
   local only="${1:-}" key name pub ip n=0
   ensure_base
   ensure_server_key
+  ensure_sniffing
   adopt_peers
   shopt -s nullglob
   for key in "$WG_STATE"/peers/*.key; do
@@ -297,6 +311,16 @@ selftest() {
   [[ $(cmd_list | wc -l) -eq 2 ]] || { echo "FAIL: expected 2 peers" >&2; exit 1; }
   cmd_list | grep -q "$WG_SUBNET.2/32" || { echo "FAIL: alice not .2" >&2; exit 1; }
   cmd_list | grep -q "$WG_SUBNET.3/32" || { echo "FAIL: bob not .3" >&2; exit 1; }
+  # an inbound from an older checkout has no sniffing, and regen has to add it
+  local want='{"enabled":true,"destOverride":["http","tls"],"ipsExcluded":["geoip:private"]}'
+  sniffs() { jq -e --argjson w "$1" '.inbounds[0].sniffing == $w' "$XRAY_CONF" >/dev/null; }
+  sniffs "$want" || { echo "FAIL: add left the inbound without sniffing" >&2; exit 1; }
+  edit_conf 'del(.inbounds[0].sniffing)'
+  cmd_regen >/dev/null 2>&1
+  sniffs "$want" || { echo "FAIL: regen left the inbound without sniffing" >&2; exit 1; }
+  edit_conf '.inbounds[0].sniffing = {"enabled":false}'
+  cmd_regen >/dev/null 2>&1
+  sniffs '{"enabled":false}' || { echo "FAIL: regen replaced a hand-written sniffing" >&2; exit 1; }
   cmd_remove alice >/dev/null
   [[ $(cmd_list | wc -l) -eq 1 ]] || { echo "FAIL: expected 1 peer after remove" >&2; exit 1; }
   # next add reuses the freed slot? no - monotonic, should be .4
@@ -328,6 +352,7 @@ selftest() {
   jq -e --arg sk "$(cat "$WG_STATE/server.key")" \
      '(.inbounds[]|select(.protocol=="wireguard")|.settings.secretKey)==$sk' "$XRAY_CONF" >/dev/null \
     || { echo "FAIL: server key not reused" >&2; exit 1; }
+  sniffs "$want" || { echo "FAIL: reseeded without sniffing" >&2; exit 1; }
   # adopting twice must not duplicate
   adopt_peers >/dev/null 2>&1
   [[ $(cmd_list | wc -l) -eq 3 ]] || { echo "FAIL: adopt_peers not idempotent" >&2; exit 1; }
