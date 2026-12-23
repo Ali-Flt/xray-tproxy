@@ -256,11 +256,12 @@ def listening():
     """Wait for xray to listen where the capture sends its traffic."""
     end = time.monotonic() + LISTEN_WAIT
     while time.monotonic() < end:
-        now = show(XRAY, "ActiveState", "MainPID")
+        now = show(XRAY, "ActiveState", "UID")
         if now["ActiveState"] == "failed":
             break
-        if now["ActiveState"] == "active" and "pid=%s," % now["MainPID"] in \
-                run("ss", "-ltnpH", "sport = :" + capture_port()).stdout:
+        # by the account: naming the process needs a right a container may lack
+        if now["ActiveState"] == "active" and "uid:%s " % now["UID"] in \
+                run("ss", "-ltneH", "sport = :" + capture_port()).stdout:
             return True
         time.sleep(0.3)
     return False
@@ -811,7 +812,7 @@ if name == "systemctl":
     if verb == "show":
         unit, props = args[-1], args[args.index("-p") + 1].split(",")
         u = st["units"].setdefault(unit, {})
-        known = {"ActiveState": u.get("active", "inactive"), "MainPID": "4242",
+        known = {"ActiveState": u.get("active", "inactive"), "UID": "996",
                  "UnitFileState": "enabled" if u.get("enabled") else "disabled",
                  "ActiveEnterTimestampMonotonic": "1000000", "InactiveEnterTimestampMonotonic": "1000000",
                  "Environment": "XRAY_LOCATION_ASSET=/usr/share/xray" if unit == "xray.service" else "",
@@ -851,9 +852,9 @@ elif name == "ip":
         print("100: from all fwmark 0x1 lookup 100" if args[0] == "rule" else "local default dev lo")
 elif name == "ss":
     if args[-1] == "sport = :12345":
-        print('LISTEN 0 4096 *:12345 *:* users:(("xray",pid=4242,fd=3))')
+        print("LISTEN 0 4096 *:12345 *:* uid:996 ino:1 sk:1 <->")
     elif args[-1] == "sport = :12346":         # another program has this one
-        print('LISTEN 0 128 *:12346 *:* users:(("sshd",pid=1,fd=3))')
+        print("LISTEN 0 128 *:12346 *:* ino:2 sk:2 <->")   # ss names no uid for root
 elif name == "wg":
     given = os.urandom(32) if args[0] == "genkey" else hashlib.sha256(sys.stdin.buffer.read()).digest()
     print(base64.b64encode(given).decode())
