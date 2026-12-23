@@ -53,6 +53,9 @@
 #   so the exemption is CHECKED against the live ruleset and said out loud when
 #   it is not there.
 #
+# ⚠ /run/xray-conf.lock is held while this writes the confdir and restarts, and
+#   released while it waits. The web page's helper takes it for a change.
+#
 # ⚠ Every cycle starts from an EMPTY pool: the existing 50-pool-*.json are set
 #   aside before the first fetch, so a cycle keeps only what it fetched itself.
 #   `pool` rewrites the pool it is named for and nothing else, so a subscription
@@ -86,6 +89,7 @@ SIZE="${REFRESH_SIZE:-50}"
 CURL_TIMEOUT="${REFRESH_CURL_TIMEOUT:-60}"
 FETCH_USER="${REFRESH_FETCH_USER:-xray}"
 LOCK="${REFRESH_LOCK:-/run/xray-refresh.lock}"
+CONFLOCK="${REFRESH_CONFLOCK:-/run/xray-conf.lock}"
 RUNTEST=0
 for a in "$@"; do case "$a" in
   selftest) RUNTEST=1 ;;
@@ -139,6 +143,9 @@ fetch_one() {   # <url> <dest>
   curl -fLsS --max-time "$CURL_TIMEOUT" "$1" >"$2"
 }
 
+hold() { exec 8>"$CONFLOCK"; flock 8; }
+release() { exec 8>&-; }
+
 restart_stack() {
   # ⚠ Validate BEFORE restarting. Restarting on a config xray will not load
   # ends the running proxy, and the host then goes out unproxied. install.sh
@@ -172,6 +179,8 @@ restore_pool() {
   compgen -G "$WORK/prev/*.json" >/dev/null || return 0
   rm -f "$CONFDIR"/50-pool-*.json
   cp -p "$WORK"/prev/*.json "$CONFDIR"/
+  # `pool` may have taken the names of these servers out of dns-nodes.
+  "$DIR/sub2xray.py" --outdir "$CONFDIR" names || true
 }
 
 cleanup() {
@@ -246,7 +255,9 @@ settle() {
   # old config, so without one it goes on dialling the nodes just deleted and
   # goes on logging them as failures, which reads as a pool that never settles.
   local deadline quiet_since now before after rc out
+  hold
   restart_stack || return 1
+  release
   quiet_since=$RESTARTED_AT
   deadline=$(( $(date +%s) + MAX ))
   while :; do
@@ -256,6 +267,7 @@ settle() {
       say "gave up after ${MAX}s with the pool still failing - nothing published"
       return 1
     fi
+    hold
     before=$(pool_size)
     rc=0
     out=$(XRAY_CONFDIR="$CONFDIR" ALIVE_SINCE="$WINDOW" "$DIR/alive.sh" --prune 2>&1) || rc=$?
@@ -277,6 +289,7 @@ settle() {
       say "  pruned $(( before - after )), $after left - restarting"
       restart_stack || return 1
       quiet_since=$RESTARTED_AT
+      release
     elif (( now - quiet_since >= QUIET )); then
       # A stopped xray logs no failures, so check that the quiet means anything.
       if ! systemctl is-active -q xray.service; then
@@ -285,7 +298,10 @@ settle() {
         return 1
       fi
       say "settled: $after node(s), nothing failing for ${QUIET}s"
+      release
       return 0
+    else
+      release
     fi
   done
 }
@@ -365,6 +381,8 @@ EOF
 
 printf 'test\thttps://example.invalid/sub.txt\n# a comment\n' > "$work/subs.txt"
 "$DIR/sub2xray.py" --outdir "$work/conf" init >/dev/null 2>&1
+
+export REFRESH_CONFLOCK="$work/conflock"
 
 run() { env REFRESH_NO_ROOT_CHECK=1 XRAY_CONFDIR="$work/conf" REFRESH_SUBS="$work/subs.txt" \
    REFRESH_OUT="$work/out/working.txt" REFRESH_QUIET=2 REFRESH_EVERY=1 \
@@ -475,6 +493,50 @@ grep -q 'is not in the live' <<<"$out" && die "it warned when nothing is capture
 ok "no capture loaded at all is not reported as a missing exemption"
 cp "$work/nft.exempt" "$work/bin/nft"
 ok "an exemption missing from the LIVE ruleset is said out loud, not assumed"
+
+# The web page's change holds the lock: a cycle waits before it touches the pool,
+# and lets the lock go while it waits for the pool to settle.
+"$DIR/sub2xray.py" --outdir "$work/conf" init --force --mode full >/dev/null 2>&1
+( flock 9; touch "$work/held"; sleep 2; grep -c . "$CALLS" > "$work/while-held" ) \
+  9>"$work/conflock" &
+for _ in $(seq 50); do [[ -e "$work/held" ]] && break; sleep .1; done
+: > "$CALLS"
+out=$(run) || die "a cycle that had to wait failed: $out"
+wait
+[[ "$(cat "$work/while-held")" == 0 ]] || die "it fetched while a change held the lock: $out"
+grep -q '"full:a.example"' "$work/conf/10-routing.json" \
+  || die "dns-nodes does not name the refreshed pool: $out"
+ok "a cycle waits for a change from the web page, and keeps dns-nodes on the pool's names"
+
+stub sleep <<'EOF'
+flock -n "$REFRESH_CONFLOCK" true && echo free >> "$CALLS" || echo held >> "$CALLS"
+exec /usr/bin/sleep "$@"
+EOF
+: > "$CALLS"
+out=$(run) || die "a clean cycle exited non-zero: $out"
+grep -q '^free' "$CALLS" || die "the lock was never free while the pool settled: $(cat "$CALLS")"
+grep -q '^held' "$CALLS" && die "the lock was held while waiting: $(cat "$CALLS")"
+rm "$work/bin/sleep"
+ok "the lock is free while the cycle waits for the pool to settle"
+
+# Stopped after the first of two subscriptions was pooled, dns-nodes names only
+# that one's server until the old pool and its names are back.
+printf 'one\thttps://one.invalid/sub.txt\ntwo\thttps://two.invalid/sub.txt\n' > "$work/two.txt"
+cp "$work/bin/curl" "$work/curl.quick"
+stub curl <<'EOF'
+[[ "${!#}" == *two.invalid* ]] && { touch "$CALLS.second"; exec sleep 30; }
+echo 'vless://u9@z.example:443?security=tls&sni=z.example#z'
+EOF
+setsid env REFRESH_NO_ROOT_CHECK=1 XRAY_CONFDIR="$work/conf" REFRESH_SUBS="$work/two.txt" \
+  REFRESH_OUT="$work/out/working.txt" REFRESH_LOCK="$work/lock" REFRESH_FETCH_USER="$WHO" \
+  "$SELF" > "$work/stopped.log" 2>&1 & pid=$!
+for _ in $(seq 100); do [[ -e "$CALLS.second" ]] && break; sleep .1; done
+[[ -e "$CALLS.second" ]] || die "the second fetch never started: $(cat "$work/stopped.log")"
+kill -TERM -- -"$pid"; wait "$pid" && die "a stopped cycle exited 0"
+grep -q '"full:a.example"' "$work/conf/10-routing.json" && ! grep -q '"full:z.example"' "$work/conf/10-routing.json" \
+  || die "dns-nodes does not name the restored pool: $(cat "$work/stopped.log")"
+cp "$work/curl.quick" "$work/bin/curl"
+ok "a stopped cycle puts the old pool's names back in dns-nodes"
 
 # Two cycles must not run at once: they restart the same services and rewrite
 # the same pool files.
@@ -611,6 +673,8 @@ WINDOW=
 
 say "refresh starting, confdir $CONFDIR"
 check_exempt || true      # a warning, not a refusal: the retry may still work
+hold
 fetch_pools
+release
 settle
 publish

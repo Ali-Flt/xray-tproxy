@@ -244,7 +244,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.fail(403, "Refused: the request did not come from this page.")
         try:
             length = int(self.headers.get("Content-Length", ""))
-            body = json.loads(self.rfile.read(length)) if 0 <= length <= 4096 else None
+            body = json.loads(self.rfile.read(length)) if 0 <= length <= 16384 else None
         except ValueError:
             body = None
         if not isinstance(body, dict):
@@ -256,7 +256,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             self.server.sessions.end(self.token())
             return self.reply(200, {"ok": True}, extra=[("Set-Cookie", self.cookie("", 0))])
-        if self.path == "/api/do" and body.get("op") in ("on", "off", "refresh", "schedule"):
+        if self.path == "/api/do" and body.get("op") in ("on", "off", "refresh", "schedule", "apply"):
             return self.reply(200, ask_helper(body))
         self.fail(404, "Not found.")
 

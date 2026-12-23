@@ -1,7 +1,7 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
-A web page on the router turns it on and off and shows what it is doing.
+A web page on the router turns it on and off, chooses what goes through the pool and shows what it is doing.
 
 ## Setup
 
@@ -49,10 +49,35 @@ The page can:
 
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
+- switch between sending only the listed sites through the proxies and sending everything
+- add sites to the list and remove them
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
 
 A log is shown unredacted, and xray's errors can quote a user ID or a key.
 Treat a downloaded log as a secret.
+
+### Routing switch and listed sites
+
+The switch changes two rules in `10-routing.json` together: the one for `dns-direct` and the one for the `tcp,udp` network.
+Both say `"outboundTag": "direct"` for only the listed sites, and `"balancerTag": "lb"` for everything.
+While everything uses the proxies, a `dns-nodes` DNS server and its rule look up the host names of the proxy servers and subscriptions directly.
+Without them a router with its own DNS service could not find the proxies, and would stay offline.
+`sub2xray.py pool` and every refresh keep those names current.
+
+The list is `domains.txt`; the page keeps its comments.
+The page edits `10-routing.json` value by value, so other hand edits stay.
+The files in the confdir must be plain JSON, without comments.
+
+Changes wait at the bottom of the page until you press **Test and apply**.
+The page tests them on a copy first, and refuses a bad one with a reason, changing nothing.
+Then it restarts xray, so open connections drop for a few seconds.
+If xray does not start listening, the old files are put back.
+While a refresh is writing the pool, the page waits for it.
+While the proxy is off, a change is saved and takes effect when you turn it on.
+
+`sub2xray.py init --force` writes `10-routing.json` anew, with the position its `--mode` names.
+
+### On, off and sign-in
 
 Off stops the schedule and a running refresh, then removes the capture and stops xray.
 On tests the configuration first, and changes nothing if xray refuses it.
@@ -116,7 +141,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/10-routing.json` | `sub2xray init` | dns, outbounds, observatory, balancer, rules |
 | `/etc/xray/conf/05-wireguard.json` | `wg-peer` | wireguard inbound: server key + peers |
 | `/etc/xray/conf/50-pool-<name>-NN.json` | `sub2xray pool` | one subscription's outbounds, chunked |
-| `/etc/xray/conf/domains.txt` | **you** | what is proxied, one matcher per line |
+| `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
 | `/etc/xray/subscriptions.txt` | **you** | `<pool-name> <url>` per line |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
 | `/etc/xray/capture.nft` | **you** | the ruleset's account, ports and networks |
@@ -129,7 +154,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 
 | flag | default | |
 |---|---|---|
-| `--mode` | `selective` | `selective`: only `domains.txt` + `geoip:telegram` exit via the pool. `full`: everything does |
+| `--mode` | `selective` | `selective`: only `domains.txt` + `geoip:telegram` exit via the pool. `full`: everything does. The web page switches between the two |
 | `--strategy` | `leastPing` | `leastPing` sends everything to the single lowest-latency node; `leastLoad` spreads it over the three steadiest, which suits a pool of free public nodes better |
 | `--probe-interval` | `3m` | probe rate is nodes / interval, and the whole pool is dialled at once on restart |
 | `--proxy-listen` | `0.0.0.0` | the plain socks/http port. See the warning below |
@@ -257,6 +282,7 @@ An outbound you wrote by hand has to change too: `vnext` and `servers` are gone,
 Step 2 replaces `/etc/xray/nftables.conf` and the unit files, so save your own edits to them first.
 It never overwrites `/etc/xray/capture.nft`; put edited ports or networks there.
 `init --force` rewrites the two scaffold files and leaves your pools and `domains.txt` alone.
+An older `init --mode full` wrote no rule for the listed sites, so the web page cannot switch back from it until you run `init --force` again.
 If you edited `10-routing.json` by hand, check the diff first - rule order is load-bearing there.
 Step 4 drops a pool you added by hand, as every refresh does; run its `pool` command again before step 5.
 

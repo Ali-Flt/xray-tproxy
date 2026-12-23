@@ -18,8 +18,8 @@ button:not(:disabled):hover{background:var(--s2)}button:disabled{color:var(--idl
 button.go{background:var(--ink);color:var(--s);border-color:var(--ink)}button.go:not(:disabled):hover{background:var(--ink)}button.go:disabled{background:var(--idle);border-color:var(--idle);color:var(--s)}
 button.q{background:none;border-color:transparent;color:var(--mut);padding:5px 8px;min-height:30px}button.q:hover{color:var(--ink)}
 :focus-visible{outline:2px solid var(--px);outline-offset:2px}
-input{font:14px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 10px;width:100%}
-input:focus{border-color:var(--px)}
+input,select{font:14px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 10px;width:100%;max-width:100%;min-height:34px}
+input:focus,select:focus{border-color:var(--px)}
 .sw{display:inline-flex;align-items:center;gap:9px;background:none!important;border:0;padding:2px 0;min-height:28px;text-align:start}
 .sw i{flex:none;width:38px;height:22px;border-radius:11px;background:var(--idle);position:relative;transition:background .15s}
 .sw i::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--s);transition:transform .15s}
@@ -29,8 +29,9 @@ input:focus{border-color:var(--px)}
 nav{display:flex;gap:2px;background:var(--s);padding:6px max(10px,calc((100% - 960px)/2 + 9px)) 0;border-bottom:1px solid var(--ln)}
 nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 9px 7px;color:var(--mut)}
 nav button[aria-current=page]{color:var(--ink);border-bottom-color:var(--px);font-weight:600}
-.wrap{max-width:960px;margin:0 auto}
-main{display:block;padding:18px}
+#app{display:flex;flex-direction:column;min-height:100vh}
+.wrap{width:100%;max-width:960px;margin:0 auto}
+main{display:block;flex:1;padding:18px}
 section{background:var(--s);border:1px solid var(--ln);border-radius:6px;padding:16px 18px;margin:0 0 14px;min-width:0}
 .track{background:none;border:0;padding:0}.track svg{display:block;width:100%;height:auto}
 .track text{font-weight:600;fill:var(--ink)}.track .k{font-weight:500}.track path{fill:none;stroke-width:9;stroke-linecap:round}.track [stroke-dasharray]{stroke-width:3}
@@ -46,12 +47,25 @@ section{background:var(--s);border:1px solid var(--ln);border-radius:6px;padding
 .seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--ln);border-radius:5px;overflow:hidden;background:var(--s2);gap:1px}
 .seg button{border:0;border-radius:0;background:none;color:var(--mut)}
 .seg button[aria-pressed=true]{background:var(--ink);color:var(--s)}
-pre{margin:0;background:var(--s2);border:1px solid var(--ln);border-radius:5px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,monospace;height:max(270px,calc(100vh - 330px));overflow:auto}
-pre .bad{color:var(--bad)}
+pre{margin:0;background:var(--s2);border:1px solid var(--ln);border-radius:5px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,monospace}
+#log{height:max(270px,calc(100vh - 330px));overflow:auto}
+pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:var(--pxs)}pre em.d{color:var(--dr);background:none}
+.seg+p{margin-top:14px}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.chips>span{display:inline-flex;align-items:center;border:1px solid var(--ln);border-radius:5px;background:var(--s2);padding-inline-start:9px;max-width:100%;overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,monospace}
+.chips>span.new{border-color:var(--px);background:var(--pxs)}
+.chips button{flex:none;border:0;background:none;color:var(--mut);padding:4px 9px;min-height:30px;font-size:16px;line-height:1}
+.add{display:flex;flex-wrap:wrap;gap:8px}.add select{width:auto}.add input{flex:1 1 180px;width:auto}
+.pend{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;background:var(--ink);color:var(--s);padding:11px max(18px,calc((100% - 960px)/2 + 18px))}
+.pend p{flex:1 1 230px;max-width:none;overflow-wrap:anywhere}.pend .r{margin-inline-start:auto;display:flex;gap:10px}
+.pend button{background:none!important;border-color:currentColor;color:inherit}
+.pend button.go,.pend button.go:disabled{background:var(--s)!important;border-color:var(--s);color:var(--ink)}
+.pend button:disabled{opacity:.6}
 .login{max-width:340px;margin:0 auto;padding:54px 18px;display:grid;gap:14px}
 .login label{display:grid;gap:4px;font-weight:500}.err{color:var(--bad)}
 @media (max-width:640px){
- main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}
+ main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}.pend{padding:11px 12px}
+ .add select{width:100%}
  .two{grid-template-columns:minmax(0,1fr)}
  .row{grid-template-columns:minmax(0,1fr) auto}.row>:nth-child(2){grid-column:1}.row>:nth-child(3){grid-column:2;grid-row:1/span 2}
  .hd .m{display:none}
@@ -78,6 +92,7 @@ pre .bad{color:var(--bad)}
   </div>
   <nav aria-label="Pages">
     <button type="button" data-page="overview">Overview</button>
+    <button type="button" data-page="routing">Routing</button>
     <button type="button" data-page="logs">Logs</button>
   </nav>
   <main class="wrap">
@@ -101,6 +116,28 @@ pre .bad{color:var(--bad)}
       </div>
     </div>
 
+    <div id="routing" hidden>
+      <section class="track" id="paths"></section>
+      <section id="noswitch" hidden><h3>What goes through the proxies</h3><p class="m" style="margin-top:4px"></p></section>
+      <section id="switch">
+        <h3>What goes through the proxies</h3>
+        <div style="margin:12px 0 14px"><div class="seg" id="mode"><button type="button" data-mode="listed">Only listed sites</button><button type="button" data-mode="all">Everything</button></div></div>
+        <p class="m" id="modetext"></p>
+        <p style="margin:12px 0 4px"><small id="ruleshead"></small></p>
+        <pre id="rules"></pre>
+      </section>
+      <section id="listed">
+        <h3>Listed sites</h3>
+        <p class="m" id="sitestext" style="margin-top:4px"></p>
+        <div class="chips" id="chips"></div>
+        <form class="add" id="add">
+          <select id="kind" aria-label="Kind"><option value="domain:">Site and its subdomains</option><option value="geosite:">Ready-made list</option><option value="full:">Exact name</option><option value="keyword:">Name contains</option><option value="regexp:">Pattern</option></select>
+          <input id="site" placeholder="example.com" aria-label="Site to add" autocapitalize="off" autocorrect="off" spellcheck="false">
+          <button>Add site</button>
+        </form>
+      </section>
+    </div>
+
     <section id="logs" hidden>
       <div class="top"><div class="seg" id="units"></div></div>
       <div class="top">
@@ -114,6 +151,10 @@ pre .bad{color:var(--bad)}
       <pre id="log" tabindex="0" aria-label="Log lines"></pre>
     </section>
   </main>
+  <div class="pend" id="pend" hidden>
+    <p></p>
+    <div class="r"><button type="button" id="discard">Discard</button><button type="button" class="go" id="apply">Test and apply</button></div>
+  </div>
 </div>
 
 <script>
@@ -123,7 +164,10 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
   ["xray-nftables", "xray-nftables", "Captures the network's traffic"],
   ["xray-refresh.timer", "xray-timer", "Starts a refresh on schedule"],
   ["xray-refresh", "xray-refresh", "Renews the subscription proxies"]];
-const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null};
+// What was changed on the Routing page and not yet applied.
+const clean = () => ({mode: "", add: [], remove: []});
+const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
+  draft: clean(), waiting: false, attempt: 0};
 
 function el(tag, props = {}, ...children) {
   const e = Object.assign(document.createElement(tag), props);
@@ -145,16 +189,17 @@ async function api(path, body) {
 }
 
 // "from" names the poll that failed, so that its next success takes the note down.
-function say(text, bad, from) {
+function say(text, bad, from, lead) {
   S.noteFrom = from;
   const m = $("#msg");
   m.hidden = !text;
-  m.textContent = text || "";
+  m.replaceChildren(...lead ? [el("b", {textContent: lead}), " "] : [], text || "");
   m.classList.toggle("bad", !!bad);
 }
 
 function signedOut() {
   S.status = null;
+  S.draft = clean();
   $("#app").hidden = true;
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
 }
@@ -186,11 +231,10 @@ async function loadLog() {
   } else if (!answer.ok && !$("#app").hidden) say(answer.error, true, "log");
 }
 
-function track(s) {
-  const box = $("#track");
+function track(s, box) {
   box.hidden = !s.mode;
   if (!s.mode) return;
-  const w = Math.max(300, $("#overview").clientWidth), narrow = w < 560, up = s.on && ["xray", "xray-nftables"].every(name => s.units.some(u => u.unit === name && u.state === "ok")), all = s.mode === "all";
+  const w = Math.max(300, box.clientWidth), narrow = w < 560, up = s.on && ["xray", "xray-nftables"].every(name => s.units.some(u => u.unit === name && u.state === "ok")), all = s.mode === "all";
   const h = narrow ? 150 : 158, yM = h / 2 + 6, yU = narrow ? 42 : 44, yD = h - 28, x0 = 12;
   const xJ = narrow ? w * .27 : w * .3, xR = w - (narrow ? 16 : 24), xE = narrow ? w * .77 : w * .84;
   const proxy = up ? "var(--px)" : "var(--idle)", direct = !up || !all ? "var(--dr)" : "var(--idle)";
@@ -224,6 +268,63 @@ function lastRefresh(s) {
   return "No refresh has run yet.";
 }
 
+// The draft against the router: what is left of it once the other devices'
+// changes are counted.
+function pending() {
+  const s = S.status, d = S.draft, sites = s.sites || [], split = s.dnsThrough !== (s.mode === "all");
+  return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "",
+    add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x))};
+}
+
+function routing(s) {
+  const d = pending(), split = s.dnsThrough !== (s.mode === "all");
+  const usable = !s.problem && s.mode;
+  $("#noswitch").hidden = !!usable;
+  $("#noswitch p").textContent = s.problem || "There is no routing configuration. sub2xray.py init writes it.";
+  $("#switch").hidden = $("#listed").hidden = !usable;
+  if (!usable) return;
+  const mode = d.mode || (split ? "" : s.mode), all = (mode || s.mode) === "all";
+  for (const b of $("#mode").children) b.setAttribute("aria-pressed", b.dataset.mode === mode);
+  $("#modetext").textContent = (!mode ? "The two rules disagree. Choose a side to set both. " :
+    all ? "All traffic and name lookups use the proxies. Only the names of the proxy servers and subscriptions are looked up directly. " :
+    "Listed sites and Telegram use the proxies. The rest goes direct. ") +
+    "Your home network and torrents always go direct. Ads and QUIC are always blocked.";
+  $("#ruleshead").textContent = `These two rules ${d.mode ? "will change" : "switch"} together in 10-routing.json:`;
+  const tag = through => el("em", {className: through ? "" : "d",
+    textContent: through ? '"balancerTag": "lb"' : '"outboundTag": "direct"'});
+  $("#rules").replaceChildren('{ "inboundTag": ["dns-direct"], ', tag(d.mode ? all : s.dnsThrough), ' }\n{ "network": "tcp,udp", ', tag(all), " }");
+  const sites = s.sites;
+  $("#add").hidden = !sites;
+  $("#sitestext").textContent = !sites ? "There is no domains.txt in the confdir, so the list cannot be changed here. sub2xray.py init writes it." :
+    all ? "Kept for when you switch back. Right now everything uses the proxies." : "These use the proxies.";
+  const shown = (sites || []).filter(x => !d.remove.includes(x)).concat(d.add);
+  // Rebuilt only on a change, so polling keeps keyboard focus on a remove button.
+  const key = JSON.stringify([shown, d.add, !!sites]);
+  if ($("#chips").dataset.key === key) return;
+  $("#chips").dataset.key = key;
+  $("#chips").replaceChildren(...shown.map(site => {
+    const remove = el("button", {type: "button", textContent: "\u00d7"});
+    remove.dataset.remove = site;
+    remove.setAttribute("aria-label", "Remove " + site);
+    return el("span", {className: d.add.includes(site) ? "new" : ""}, site, remove);
+  }));
+  if (sites && !shown.length) $("#chips").textContent = "The list is empty.";
+}
+
+function pend() {
+  const d = pending(), changes = [];
+  if (d.mode) changes.push(d.mode === "all" ? "Everything goes through the proxies" : "Only listed sites go through the proxies");
+  changes.push(...d.add.map(x => "Add " + x), ...d.remove.map(x => "Remove " + x));
+  $("#pend").hidden = !changes.length;
+  if (!changes.length) return;
+  const n = changes.length;
+  $("#pend p").replaceChildren(el("b", {textContent: `${n} change${n > 1 ? "s" : ""} not applied.`}),
+    " " + changes.slice(0, 2).join(". ") + (n > 2 ? `, and ${n - 2} more` : "") + ".");
+  $("#apply").disabled = !!S.busy || S.waiting;
+  $("#apply").textContent = S.busy === "apply" ? "Testing" : S.waiting ? "Waiting" : "Test and apply";
+  $("#discard").disabled = S.busy === "apply";
+}
+
 function draw() {
   const s = S.status;
   if (!s) return;
@@ -236,9 +337,14 @@ function draw() {
   for (const b of document.querySelectorAll("nav button"))
     b.dataset.page === S.page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
   $("#overview").hidden = S.page !== "overview";
+  $("#routing").hidden = S.page !== "routing";
   $("#logs").hidden = S.page !== "logs";
-  if (S.page === "overview") {
-    track(s);
+  pend();
+  if (S.page === "routing") {
+    track(s, $("#paths"));
+    routing(s);
+  } else if (S.page === "overview") {
+    track(s, $("#track"));
     // Rows are built once and then only rewritten, so polling keeps keyboard focus.
     const rows = $("#services");
     if (!rows.children.length) for (const [unit, name, what] of UNITS) {
@@ -291,10 +397,66 @@ async function act(request, done) {
   if (S.status) say(answer.ok ? done : answer.error, !answer.ok);
 }
 
+async function applyChanges() {
+  const attempt = ++S.attempt;
+  let answer, change;
+  say();
+  // A refresh holds the files for a while; the helper says so and writes nothing.
+  for (;;) {
+    S.busy = "apply";
+    change = pending();
+    draw();
+    answer = await api("/api/do", {op: "apply", ...change});
+    S.busy = null;
+    if (!answer.busy) break;
+    S.waiting = true;
+    say("A refresh is changing the proxies. Your changes are applied as soon as it lets go.", false, "wait");
+    draw();
+    await new Promise(done => setTimeout(done, 2000));
+    if (attempt !== S.attempt || !S.status) return;    // discarded or signed out
+  }
+  S.waiting = false;
+  if (!S.status) return;
+  if (answer.ok) {
+    // Only what was sent: more may have been added meanwhile.
+    const d = S.draft;
+    if (d.mode === change.mode) d.mode = "";
+    d.add = d.add.filter(x => !change.add.includes(x));
+    d.remove = d.remove.filter(x => !change.remove.includes(x));
+  }
+  await load();
+  if (!S.status) return;
+  if (!answer.ok) {
+    const running = S.status.on && !S.status.dead;
+    if (answer.rolledBack) say(answer.error, true, "", "Taken back.");
+    else say(`${answer.error} ${running ? "xray keeps running with the old settings." : "The old settings stay."}`, true, "", "Refused, nothing changed.");
+  } else if (answer.off) say("The test passed. It takes effect when you turn the proxy on.", false, "", "Saved.");
+  else say(answer.restarted ? "The test passed, xray restarted and is running." : "xray did not have to restart.", false, "", "Applied.");
+  scrollTo(0, 0);
+}
+
 const turnOn = () => act({op: "on"}, "Turned on. The configuration passed its test, xray runs, and the capture is loaded. It also starts with the router.");
 
 $("#power").onclick = () => S.status.on ? act({op: "off"}, "Turned off. Your network is on plain internet, also after a restart of the router. This page stays reachable.") : turnOn();
 $("#again").onclick = turnOn;
+$("#apply").onclick = applyChanges;
+$("#discard").onclick = () => { S.draft = clean(); S.waiting = false; S.attempt++; if (S.noteFrom === "wait") say(); draw(); };
+$("#add").onsubmit = e => {
+  e.preventDefault();
+  let kind = $("#kind").value, site = $("#site").value.trim();
+  const typed = site.match(/^(domain|geosite|full|keyword|regexp):/);
+  if (typed) [kind, site] = [typed[0], site.slice(typed[0].length)];
+  if (kind === "domain:" || kind === "full:") site = site.replace(/^https?:\/\//i, "").replace(/[/?#].*$/, "");
+  if (kind !== "regexp:") site = site.toLowerCase();
+  if (!site) return;
+  site = kind + site;
+  const d = S.draft;
+  d.remove = d.remove.filter(x => x !== site);
+  if (!d.add.includes(site) && !(S.status.sites || []).includes(site)) d.add.push(site);
+  $("#site").value = "";
+  if (S.noteFrom !== "wait") say();
+  draw();
+};
 $("#run").onclick = () => act({op: "refresh"}, "Refresh started. It takes some minutes.");
 $("#schedule").onclick = () => act({op: "schedule", on: !S.status.schedule});
 $("#problems").onclick = () => { S.problems = !S.problems; drawLog(true); };
@@ -314,6 +476,14 @@ document.addEventListener("click", e => {
   if (b.dataset.page) go(b.dataset.page);
   if (b.dataset.log) go("logs", b.dataset.log);
   if (b.dataset.unit) go("logs", b.dataset.unit);
+  if (b.dataset.mode || b.dataset.remove) {
+    const d = S.draft;
+    if (b.dataset.mode) d.mode = b.dataset.mode;
+    else if (d.add.includes(b.dataset.remove)) d.add = d.add.filter(x => x !== b.dataset.remove);
+    else d.remove.push(b.dataset.remove);
+    if (S.noteFrom !== "wait") say();
+    draw();
+  }
 });
 for (const [unit, name] of UNITS) {
   const b = el("button", {type: "button", textContent: name});
@@ -333,9 +503,9 @@ $("#login").onsubmit = async e => {
 };
 let width = 0;
 new ResizeObserver(() => {
-  const w = $("#overview").clientWidth;
-  if (w && w !== width && S.status) { width = w; track(S.status); }
-}).observe($("#overview"));
+  const w = $("main").clientWidth;
+  if (w && w !== width && S.status) { width = w; draw(); }
+}).observe($("main"));
 setInterval(() => {
   if (document.hidden || $("#app").hidden || S.busy) return;
   load();
