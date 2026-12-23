@@ -1,11 +1,12 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
+A web page on the router turns it on and off and shows what it is doing.
 
 ## Setup
 
 ```sh
-sudo ./install.sh                              # user, dirs, units, ruleset
+sudo ./install.sh                              # users, dirs, units, ruleset, web page
 export XRAY_CONFDIR=/etc/xray/conf
 sudo -E ./sub2xray.py init                     # inbounds + routing, once
 sudoedit /etc/xray/conf/domains.txt            # what gets proxied; init --force to apply
@@ -17,7 +18,7 @@ sudo ./install.sh                              # validates the confdir, enables 
 sudo systemctl enable --now xray-refresh.timer # every 30 min from here
 ```
 
-The second `install.sh` is not a typo: the first had no config to check, the second runs `xray -test` against it and only then starts anything.
+The second `install.sh` is not a typo: the first had no config to check, the second runs `xray -test` against it and only then starts xray and the capture.
 
 Then the Telegram publisher:
 
@@ -31,15 +32,58 @@ docker compose up -d
 
 **Add the bot before starting it.** For a channel that means *Manage channel -> Administrators -> Add admin*, leaving "Post Messages" on: a channel accepts posts only from admins, so a bot that is merely subscribed cannot publish. A group only needs the bot as a member. The id is resolved once at startup and the container exits with the reason if it cannot be.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, keeping your confdir and the published list. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page and its account, keeping your confdir, the published list and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
-> **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` is a symlink into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
+> **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
+
+## The web page
+
+`install.sh` starts a page on port 2081 of every address the router has, over HTTPS.
+It prints the address, and on the first run a password and the certificate's fingerprint.
+Those two are printed only once.
+The router makes its own certificate, so a browser warns the first time.
+Some browsers, such as Chrome, ask again after a while, and the fingerprint should be the same each time.
+Compare the fingerprint it shows with the printed one, then accept it.
+
+The page can:
+
+- turn the proxy on and off, and keep it that way across a restart of the router
+- run a refresh now, and turn the refresh schedule on and off
+- show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
+
+A log is shown unredacted, and xray's errors can quote a user ID or a key.
+Treat a downloaded log as a secret.
+
+Off stops the schedule and a running refresh, then removes the capture and stops xray.
+On tests the configuration first, and changes nothing if xray refuses it.
+
+A sign-in lasts 30 days on each device.
+After five wrong passwords, every sign-in waits a minute, and the wait doubles with each further wrong one.
+To set a new password, which also signs every device out:
+
+```sh
+sudo ./webui/server.py password
+```
+
+If someone else's wrong tries lock you out, `sudo systemctl restart xray-ui` ends the wait.
+
+Port 2081 is never captured, so the page opens when the proxy is off or broken.
+It answers on the internet side too, unless your firewall closes the port there.
+The page runs as the account `xray-ui`, which has no rights.
+Whatever needs root it asks of `webui/helper.py`, which knows a short fixed list of requests.
+
+The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh` again after `git pull`.
+A proxy you turned off on the page stays off through that.
+The number of days and the paths of your own certificate and key (`cert`, `key`) are in `/etc/xray/ui/ui.json`.
+Restart `xray-ui` after editing it.
+The account `xray-ui` must be able to read both files.
+The page cannot see files under `/home`, `/root` or `/tmp`.
 
 ## What the timer does
 
 Every 30 minutes, measured from when the last cycle **finished**:
 
-1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, the previous pool is put back rather than left empty
+1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, or the cycle is stopped while it fetches, the previous pool is put back rather than left empty
 2. `xray -test`, then restart `xray` and `xray-nftables`. If the test fails, nothing is restarted or published, and the log names the command that shows why. Xray's own error stays out of the log, because it can quote a user ID or a key. If xray does not start again, nothing is published either
 3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes and xray is still running
 4. export the survivors to `/var/lib/xray/working.txt`
@@ -75,6 +119,8 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/domains.txt` | **you** | what is proxied, one matcher per line |
 | `/etc/xray/subscriptions.txt` | **you** | `<pool-name> <url>` per line |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
+| `/etc/xray/capture.nft` | **you** | the ruleset's account, ports and networks |
+| `/etc/xray/ui/` | `install.sh` | the web page's settings, password hash and certificate |
 | `/var/lib/xray/working.txt` | `refresh.sh` | the last settled export |
 
 ## Configuration
@@ -108,7 +154,7 @@ ip rule show | grep 'fwmark 0x1'         # the policy route exists
 sudo systemctl reset-failed xray && sudo systemctl restart xray
 ```
 
-To turn the proxy off and keep it off, name all three, because each service starts the other and a refresh starts both:
+To turn the proxy off and keep it off, use the switch on the web page, or name all three, because each service starts the other and a refresh starts both:
 
 ```sh
 sudo systemctl disable --now xray-refresh.timer xray xray-nftables
@@ -116,7 +162,7 @@ sudo systemctl disable --now xray-refresh.timer xray xray-nftables
 
 **Logging must stay on stdout.** Point `log.access`/`log.error` at files and journald goes quiet, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.
 
-**Ports 22, 2080 and 8585 stay direct, both ways.** `KEEP_DIRECT_PORTS` in `nftables.conf`. Whatever `prerouting` will not tproxy, `output` must not mark, or the packet is routed to `lo`, refused, and silently dropped - `git pull` over ssh timing out after two minutes is what that looks like. To put github ssh through the pool, do it in ssh, not nftables:
+**Ports 22, 2080, 2081 and 8585 stay direct, both ways.** `KEEP_DIRECT_PORTS` in `/etc/xray/capture.nft`; after editing it, `sudo systemctl reload xray-nftables`. Whatever `prerouting` will not tproxy, `output` must not mark, or the packet is routed to `lo`, refused, and silently dropped - `git pull` over ssh timing out after two minutes is what that looks like. To put github ssh through the pool, do it in ssh, not nftables:
 
 ```
 # ~/.ssh/config
@@ -196,6 +242,7 @@ Run step 4 again and repeat the test: step 4 now skips the links the new Xray re
 An outbound you wrote by hand has to change too: `vnext` and `servers` are gone, and their fields sit directly in `settings`.
 
 Step 2 replaces `/etc/xray/nftables.conf` and the unit files, so save your own edits to them first.
+It never overwrites `/etc/xray/capture.nft`; put edited ports or networks there.
 `init --force` rewrites the two scaffold files and leaves your pools and `domains.txt` alone.
 If you edited `10-routing.json` by hand, check the diff first - rule order is load-bearing there.
 Step 4 drops a pool you added by hand, as every refresh does; run its `pool` command again before step 5.
@@ -217,6 +264,8 @@ The reasoning lives next to the code, not here:
 | file | explains |
 |---|---|
 | `nftables.conf` | the capture loop, and the two rules that stop xray capturing itself |
+| `capture.nft` | which ports and networks are never captured |
+| `webui/` | what the page may do, and how the sign-in is guarded |
 | `sub2xray.py` | which subscription entries become outbounds, split DNS, the observatory |
 | `alive.sh` | how deadness is measured, and why a clean bill of health is suspicious |
 | `refresh.sh` | why the fetch runs as the `xray` user, and why every prune is followed by a restart |

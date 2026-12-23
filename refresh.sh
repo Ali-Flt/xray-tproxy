@@ -48,7 +48,7 @@
 #   else. A pool where everything has died is blackholed by fallbackTag: block,
 #   so a captured fetch could never repair one.
 #
-# ⚠ That couples this script to `define XRAY_USER` in nftables.conf. If the two
+# ⚠ That couples this script to `define XRAY_USER` in capture.nft. If the two
 #   drift the fetch is captured again, silently, and the pool never recovers -
 #   so the exemption is CHECKED against the live ruleset and said out loud when
 #   it is not there.
@@ -60,7 +60,8 @@
 #   its nodes on disk for ever, re-probed every interval with no source left to
 #   confirm them. Set ASIDE rather than deleted, because an empty confdir does
 #   not load: if not one subscription answers, the previous pool is put back and
-#   the cycle carries on pruning and publishing that instead.
+#   the cycle carries on pruning and publishing that instead. A cycle stopped
+#   while it fetches puts the previous pool back too.
 set -euo pipefail
 
 # --help prints the header block above rather than a second copy of it, so the
@@ -115,7 +116,7 @@ check_exempt() {
        | grep -qE "skuid \"?($FETCH_USER|$uid)\"?"; then
     say "WARNING: 'meta skuid $FETCH_USER return' is not in the live ip xray output chain."
     say "  The fetch will be captured, and a pool where everything died blackholes it."
-    say "  Check XRAY_USER in nftables.conf, then: ./install.sh --force-units"
+    say "  Check XRAY_USER in /etc/xray/capture.nft, then: systemctl reload xray-nftables"
     return 1
   fi
 }
@@ -163,6 +164,21 @@ restart_stack() {
   RESTARTED_AT=$(date +%s)
 }
 
+# Copies, and leaves the set-aside files where they are, so that running it again
+# after a stop halfway through still ends with the whole old pool.
+restore_pool() {
+  compgen -G "$WORK/prev/*.json" >/dev/null || return 0
+  rm -f "$CONFDIR"/50-pool-*.json
+  cp -p "$WORK"/prev/*.json "$CONFDIR"/
+}
+
+cleanup() {
+  if (( FETCHING )); then
+    restore_pool && say "stopped while fetching - the previous pool is back"
+  fi
+  rm -rf "$WORK"
+}
+
 fetch_pools() {
   [[ -r "$SUBS" ]] || { say "no subscription list at $SUBS"; return 1; }
   local name url tmp n=0 ok=0 saved="$WORK/prev"
@@ -175,7 +191,10 @@ fetch_pools() {
   # longer exist does not load, so if not one subscription answers, restoring
   # this is what stops the box being one restart away from having no config.
   mkdir -p "$saved"
-  mv "$CONFDIR"/50-pool-*.json "$saved"/ 2>/dev/null || true
+  # Copied before they are removed: a stop between two files then loses neither.
+  cp -p "$CONFDIR"/50-pool-*.json "$saved"/ 2>/dev/null || true
+  FETCHING=1
+  rm -f "$CONFDIR"/50-pool-*.json
   while read -r name url _; do
     [[ -n "${name:-}" && "${name:0:1}" != "#" ]] || continue
     if [[ -z "${url:-}" ]]; then
@@ -206,8 +225,9 @@ fetch_pools() {
     if (( n > 0 )); then
       say "WARNING: every subscription failed - putting the previous pool back"
     fi
-    mv "$saved"/*.json "$CONFDIR"/ 2>/dev/null || true
+    restore_pool
   fi
+  FETCHING=0
   say "refreshed $ok of $n subscription(s), pool is now $(pool_size) node(s)"
   (( n > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
 }
@@ -400,6 +420,25 @@ compgen -G "$work/conf/50-pool-test-*.json" >/dev/null   || die "every subscript
 grep -q 'a.example' "$work/out/working.txt" || die "the restored pool was not published"
 ok "a cycle where nothing answers puts the previous pool back rather than emptying it"
 
+# `systemctl stop` signals the whole cycle while it downloads, as the web page
+# does when the proxy is turned off.
+(cd "$work/conf" && sha256sum 50-pool-*.json) > "$work/pool.before"
+cp "$work/bin/curl" "$work/curl.quick"
+stub curl <<'EOF'
+touch "$CALLS.fetching"; exec sleep 30
+EOF
+setsid env REFRESH_NO_ROOT_CHECK=1 XRAY_CONFDIR="$work/conf" REFRESH_SUBS="$work/subs.txt" \
+  REFRESH_OUT="$work/out/working.txt" REFRESH_LOCK="$work/lock" REFRESH_FETCH_USER="$WHO" \
+  "$SELF" > "$work/stopped.log" 2>&1 & pid=$!
+for _ in $(seq 100); do [[ -e "$CALLS.fetching" ]] && break; sleep .1; done
+[[ -e "$CALLS.fetching" ]] || die "the fetch never started: $(cat "$work/stopped.log")"
+kill -TERM -- -"$pid"; wait "$pid" && die "a stopped cycle exited 0"
+(cd "$work/conf" && sha256sum 50-pool-*.json) 2>/dev/null | cmp -s - "$work/pool.before" \
+  || die "a stop while fetching lost the pool: $(ls "$work/conf")"
+grep -q 'the previous pool is back' "$work/stopped.log" || die "it did not say so: $(cat "$work/stopped.log")"
+cp "$work/curl.quick" "$work/bin/curl"
+ok "a cycle stopped while it fetches puts the previous pool back"
+
 # A host that is blocked on the direct path but reachable through the pool: the
 # retry is the thing stopping the services could never have offered.
 : > "$CALLS"
@@ -559,7 +598,8 @@ done
 exec 9>"$LOCK"
 flock -n 9 || { say "another refresh is already running - exiting"; exit 0; }
 
-WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+FETCHING=0
+WORK=$(mktemp -d); trap cleanup EXIT
 RESTARTED_AT=0
 WINDOW=
 

@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>xray-tproxy</title>
+<style>
+:root{--p:#eceff3;--s:#fff;--s2:#f5f7f9;--ink:#1a2330;--mut:#566273;--ln:#d2d9e1;--px:#6a3d9a;--pxs:#f1eaf8;--dr:#3f6582;--ok:#1d7a4c;--bad:#b23a1a;--bads:#fbece7;--oks:#e6f4ec;--idle:#aab4bf}
+@media (prefers-color-scheme:dark){:root{--p:#171d25;--s:#1f2731;--s2:#252e3a;--ink:#e7ecf2;--mut:#a0acba;--ln:#36424f;--px:#bb95e8;--pxs:#332a45;--dr:#8db3cf;--ok:#6fcf9b;--bad:#ff9479;--bads:#43271f;--oks:#1d3a2b;--idle:#5b6877}}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.5 system-ui,sans-serif;color:var(--ink);background:var(--p);font-variant-numeric:tabular-nums}
+[hidden]{display:none!important}
+h1,h3{margin:0;font-weight:600;line-height:1.35}h1{font-size:18px;font-weight:650}h3{font-size:17px}
+p{margin:0;max-width:72ch}.m,small{color:var(--mut)}small{font-size:12.5px}
+button{font:500 14px/1.3 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 12px;cursor:pointer;min-height:34px}
+button:not(:disabled):hover{background:var(--s2)}button:disabled{color:var(--idle);cursor:default}
+button.go{background:var(--ink);color:var(--s);border-color:var(--ink)}button.go:not(:disabled):hover{background:var(--ink)}button.go:disabled{background:var(--idle);border-color:var(--idle);color:var(--s)}
+button.q{background:none;border-color:transparent;color:var(--mut);padding:5px 8px;min-height:30px}button.q:hover{color:var(--ink)}
+:focus-visible{outline:2px solid var(--px);outline-offset:2px}
+input{font:14px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 10px;width:100%}
+input:focus{border-color:var(--px)}
+.sw{display:inline-flex;align-items:center;gap:9px;background:none!important;border:0;padding:2px 0;min-height:28px;text-align:start}
+.sw i{flex:none;width:38px;height:22px;border-radius:11px;background:var(--idle);position:relative;transition:background .15s}
+.sw i::after{content:"";position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:var(--s);transition:transform .15s}
+.sw[aria-checked=true] i{background:var(--px)}.sw[aria-checked=true] i::after{transform:translateX(16px)}
+.hd{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;background:var(--s);padding:12px max(18px,calc((100% - 960px)/2 + 18px)) 0}
+.hd .r{margin-inline-start:auto;display:flex;gap:8px 16px;align-items:center}.hd .sw{font-weight:600}
+nav{display:flex;gap:2px;background:var(--s);padding:6px max(10px,calc((100% - 960px)/2 + 9px)) 0;border-bottom:1px solid var(--ln)}
+nav button{background:none;border:0;border-bottom:3px solid transparent;border-radius:0;padding:8px 9px 7px;color:var(--mut)}
+nav button[aria-current=page]{color:var(--ink);border-bottom-color:var(--px);font-weight:600}
+.wrap{max-width:960px;margin:0 auto}
+main{display:block;padding:18px}
+section{background:var(--s);border:1px solid var(--ln);border-radius:6px;padding:16px 18px;margin:0 0 14px;min-width:0}
+.track{background:none;border:0;padding:0}.track svg{display:block;width:100%;height:auto}
+.track text{font-weight:600;fill:var(--ink)}.track .k{font-weight:500}.track path{fill:none;stroke-width:9;stroke-linecap:round}.track [stroke-dasharray]{stroke-width:3}
+.two{display:grid;grid-template-columns:3fr 2fr;gap:14px;align-items:start}.two>section{margin:0 0 14px}
+.row{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:9px 0;border-top:1px solid var(--ln)}
+.row:first-of-type{border-top:0}
+.st{display:inline-flex;align-items:center;gap:7px}.st::before{content:"";flex:none;width:9px;height:9px;border-radius:50%;background:var(--ok)}
+.st.bad::before{background:var(--bad);border-radius:1px}.st.idle::before{background:none;border:2px solid var(--idle)}
+.st.bad{color:var(--bad)}.st.idle{color:var(--mut)}
+.note{border-radius:6px;padding:11px 14px;margin:0 0 14px;background:var(--oks);border:1px solid var(--ok)}.note.bad{background:var(--bads);border-color:var(--bad)}
+.top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}.top .r{margin-inline-start:auto;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center}
+.note .top{margin:8px 0 0}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--ln);border-radius:5px;overflow:hidden;background:var(--s2);gap:1px}
+.seg button{border:0;border-radius:0;background:none;color:var(--mut)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--s)}
+pre{margin:0;background:var(--s2);border:1px solid var(--ln);border-radius:5px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,monospace;height:max(270px,calc(100vh - 330px));overflow:auto}
+pre .bad{color:var(--bad)}
+.login{max-width:340px;margin:0 auto;padding:54px 18px;display:grid;gap:14px}
+.login label{display:grid;gap:4px;font-weight:500}.err{color:var(--bad)}
+@media (max-width:640px){
+ main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}
+ .two{grid-template-columns:minmax(0,1fr)}
+ .row{grid-template-columns:minmax(0,1fr) auto}.row>:nth-child(2){grid-column:1}.row>:nth-child(3){grid-column:2;grid-row:1/span 2}
+ .hd .m{display:none}
+ .seg{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:1px;background:var(--ln)}.seg button{background:var(--s2)}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+
+<form class="login" id="login" hidden>
+  <h1>xray-tproxy</h1>
+  <input type="text" name="username" autocomplete="username" value="router" hidden>
+  <label>Password<input type="password" id="password" autocomplete="current-password" required></label>
+  <p class="err" id="loginerr" role="alert" hidden></p>
+  <button class="go">Sign in</button>
+</form>
+
+<div id="app" hidden>
+  <div class="hd">
+    <h1>xray-tproxy</h1><span class="m" id="host"></span>
+    <div class="r">
+      <button type="button" class="sw" role="switch" id="power" aria-checked="false"><i></i><span></span></button>
+      <button type="button" class="q" id="out">Sign out</button>
+    </div>
+  </div>
+  <nav aria-label="Pages">
+    <button type="button" data-page="overview">Overview</button>
+    <button type="button" data-page="logs">Logs</button>
+  </nav>
+  <main class="wrap">
+    <div class="note bad" id="dead" role="alert" hidden>
+      <b>xray is not running.</b> Your network is on plain internet until this is fixed.
+      <div class="top"><button type="button" id="again">Start again</button><button type="button" data-log="xray">Show the log</button></div>
+    </div>
+    <div class="note" id="msg" role="status" hidden></div>
+
+    <div id="overview">
+      <section class="track" id="track"></section>
+      <div class="two">
+        <section><h3>Services</h3><div id="services"></div></section>
+        <section>
+          <h3>Refresh</h3>
+          <p class="m" id="last" style="margin:4px 0 12px"></p>
+          <p style="margin-bottom:12px"><button type="button" class="go" id="run">Refresh now</button></p>
+          <button type="button" class="sw" role="switch" id="schedule" aria-checked="false"><i></i><span></span></button>
+          <p id="waits" style="margin-top:8px" hidden><small>A refresh would start the proxy, so it waits until you turn it on.</small></p>
+        </section>
+      </div>
+    </div>
+
+    <section id="logs" hidden>
+      <div class="top"><div class="seg" id="units"></div></div>
+      <div class="top">
+        <div id="unitstate"></div>
+        <div class="r">
+          <button type="button" class="sw" role="switch" id="problems" aria-checked="false"><i></i><span>Problems only</span></button>
+          <button type="button" class="sw" role="switch" id="follow" aria-checked="true"><i></i><span>Follow</span></button>
+          <button type="button" id="download">Download</button>
+        </div>
+      </div>
+      <pre id="log" tabindex="0" aria-label="Log lines"></pre>
+    </section>
+  </main>
+</div>
+
+<script>
+"use strict";
+const $ = s => document.querySelector(s);
+const UNITS = [["xray", "xray", "Carries the traffic"],
+  ["xray-nftables", "xray-nftables", "Captures the network's traffic"],
+  ["xray-refresh.timer", "xray-timer", "Starts a refresh on schedule"],
+  ["xray-refresh", "xray-refresh", "Renews the subscription proxies"]];
+const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null};
+
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
+const state = u => el("span", {className: "st " + u.state, textContent: u.text});
+
+async function api(path, body) {
+  let r;
+  try {
+    r = await fetch(path, body && {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  } catch {
+    return {ok: false, error: "The router did not answer."};
+  }
+  const answer = await r.json().catch(() => ({ok: false, error: "The router did not answer."}));
+  if (r.status === 401 && path !== "/api/login") signedOut();
+  return answer;
+}
+
+// "from" names the poll that failed, so that its next success takes the note down.
+function say(text, bad, from) {
+  S.noteFrom = from;
+  const m = $("#msg");
+  m.hidden = !text;
+  m.textContent = text || "";
+  m.classList.toggle("bad", !!bad);
+}
+
+function signedOut() {
+  S.status = null;
+  $("#app").hidden = true;
+  if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
+}
+
+async function load() {
+  const s = await api("/api/status");
+  if (s.ok) {
+    S.status = s;
+    $("#login").hidden = true;
+    $("#loginerr").hidden = true;
+    $("#app").hidden = false;
+    if (S.noteFrom === "status") say();
+    draw();
+  } else if (!$("#app").hidden) {
+    say(s.error, true, "status");
+  } else if (s.error !== "Sign in first.") {
+    signedOut();
+    $("#loginerr").textContent = s.error;
+    $("#loginerr").hidden = false;
+  }
+}
+
+async function loadLog() {
+  const unit = S.unit, answer = await api("/api/log?unit=" + unit);
+  if (answer.ok && unit === S.unit) {
+    S.lines = answer.lines;
+    if (S.noteFrom === "log") say();
+    drawLog(true);
+  } else if (!answer.ok && !$("#app").hidden) say(answer.error, true, "log");
+}
+
+function track(s) {
+  const box = $("#track");
+  box.hidden = !s.mode;
+  if (!s.mode) return;
+  const w = Math.max(300, $("#overview").clientWidth), narrow = w < 560, up = s.on && ["xray", "xray-nftables"].every(name => s.units.some(u => u.unit === name && u.state === "ok")), all = s.mode === "all";
+  const h = narrow ? 150 : 158, yM = h / 2 + 6, yU = narrow ? 42 : 44, yD = h - 28, x0 = 12;
+  const xJ = narrow ? w * .27 : w * .3, xR = w - (narrow ? 16 : 24), xE = narrow ? w * .77 : w * .84;
+  const proxy = up ? "var(--px)" : "var(--idle)", direct = !up || !all ? "var(--dr)" : "var(--idle)";
+  const way = y => `M${xJ} ${yM}C${xJ + 34} ${yM} ${xJ + 26} ${y} ${xJ + 62} ${y}H${xE - 50}C${xE - 14} ${y} ${xE - 24} ${yM} ${xE + 8} ${yM}`;
+  const path = (d, colour, dashed) => `<path d="${d}" stroke="${colour}"${dashed ? ' stroke-width="3" stroke-dasharray="2 9"' : ""}/>`;
+  const text = (x, y, words, more = "") => `<text x="${x}" y="${y}" font-size="${narrow ? 13 : 14}" ${more}>${words}</text>`;
+  const mid = (xJ + 62 + xE - 50) / 2, n = s.proxies, count = n === 1 ? "1 proxy" : n + " proxies";
+  const spoken = !up ? "Nothing uses the proxies. Everything goes direct."
+    : all ? `Everything uses ${count}.` : `Listed sites use ${count}. Everything else goes direct.`;
+  box.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${spoken}">
+    ${up && !all ? "" : path(up ? way(yD) : way(yU), "var(--idle)", true)}
+    ${up ? path(way(yU), proxy) : ""}${!up || !all ? path(way(yD), direct) : ""}
+    ${path(`M${x0} ${yM}H${xJ}M${xE + 8} ${yM}H${xR}`, "var(--ink)")}
+    <circle cx="${xJ}" cy="${yM}" r="11" fill="var(--s)" stroke="var(--ink)" stroke-width="4"/>
+    ${text(x0 - 4, yM - 18, narrow ? "Home" : "Your home network")}${text(xR + 8, yM - 18, "Internet", 'text-anchor="end"')}
+    ${text(mid, yU - 13, up ? (all ? "All traffic" : "Listed sites") : "Not in use", 'text-anchor="middle"')}
+    ${text(mid, yU + 22, count, `text-anchor="middle" class="k" style="fill:${up ? "var(--px)" : "var(--mut)"}"`)}
+    ${text(mid, yD - 13, up ? (all ? "Not in use" : narrow ? "The rest" : "Everything else") : "All traffic", 'text-anchor="middle"')}
+    ${text(mid, yD + 22, "Direct", `text-anchor="middle" class="k" style="fill:${!up || !all ? "var(--dr)" : "var(--mut)"}"`)}</svg>`;
+}
+
+function lastRefresh(s) {
+  const minutes = Math.round(s.quiet / 60);
+  if (s.running) return "Running. New proxies are tested until none fails for " +
+    (s.quiet < 60 ? s.quiet + " seconds." : minutes === 1 ? "1 minute." : minutes + " minutes.");
+  const l = s.last;
+  if (l.result === "ok") return `The last one finished at ${l.at}` +
+    (l.kept ? ` and kept ${l.kept[0]} of ${l.kept[1]} proxies.` : ".");
+  if (l.result === "failed") return `The last one failed at ${l.at}. The published list stays as it was. Its log says why.`;
+  if (l.result === "stopped") return `The last one was stopped at ${l.at}.`;
+  return "No refresh has run yet.";
+}
+
+function draw() {
+  const s = S.status;
+  if (!s) return;
+  $("#host").textContent = s.host;
+  const power = $("#power"), on = S.busy === "on" ? true : S.busy === "off" ? false : s.on;
+  power.setAttribute("aria-checked", on);
+  power.querySelector("span").textContent = S.busy === "on" ? "Turning on" : S.busy === "off" ? "Turning off" : on ? "On" : "Off";
+  power.disabled = $("#again").disabled = !!S.busy;
+  $("#dead").hidden = !s.dead || !!S.busy;
+  for (const b of document.querySelectorAll("nav button"))
+    b.dataset.page === S.page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("#overview").hidden = S.page !== "overview";
+  $("#logs").hidden = S.page !== "logs";
+  if (S.page === "overview") {
+    track(s);
+    // Rows are built once and then only rewritten, so polling keeps keyboard focus.
+    const rows = $("#services");
+    if (!rows.children.length) for (const [unit, name, what] of UNITS) {
+      const log = el("button", {type: "button", className: "q", textContent: "Log"});
+      log.dataset.log = unit;
+      log.setAttribute("aria-label", "Log of " + name);
+      rows.append(el("div", {className: "row"},
+        el("div", {}, el("b", {textContent: name}), el("br"), el("small", {textContent: what})), el("div"), log));
+    }
+    UNITS.forEach(([unit], i) => rows.children[i].children[1].replaceChildren(state(s.units.find(u => u.unit === unit))));
+    $("#last").textContent = lastRefresh(s);
+    $("#run").disabled = s.running || !s.on || !!S.busy;
+    const timer = $("#schedule");
+    timer.setAttribute("aria-checked", s.schedule);
+    timer.disabled = !!S.busy;
+    timer.querySelector("span").textContent = "Refresh every " + s.every.replace("min", " minutes").replace("h ", " hours ");
+    $("#waits").hidden = s.on;
+  } else drawLog(false);
+}
+
+function drawLog(fresh) {
+  if (!S.status) return;
+  for (const b of $("#units").children) b.setAttribute("aria-pressed", b.dataset.unit === S.unit);
+  $("#unitstate").replaceChildren(state(S.status.units.find(u => u.unit === S.unit)));
+  $("#problems").setAttribute("aria-checked", S.problems);
+  $("#follow").setAttribute("aria-checked", S.follow);
+  if (!fresh) return;
+  const box = $("#log"), at = box.scrollTop;
+  const lines = S.problems ? S.lines.filter(l => l.bad) : S.lines;
+  box.replaceChildren(...lines.map(l => el("span", {className: l.bad ? "bad" : "", textContent: `${l.t} ${l.msg}\n`})));
+  if (!lines.length) box.textContent = S.problems ? "No problems logged." : "Nothing logged yet.";
+  box.scrollTop = S.follow ? box.scrollHeight : at;
+}
+
+function go(page, unit) {
+  S.page = page;
+  say();
+  if (unit && unit !== S.unit) { S.unit = unit; S.lines = []; $("#log").textContent = ""; }
+  draw();
+  if (page === "logs") loadLog();
+}
+
+async function act(request, done) {
+  S.busy = request.op;
+  say();
+  draw();
+  const answer = await api("/api/do", request);
+  S.busy = null;
+  await load();
+  if (S.status) say(answer.ok ? done : answer.error, !answer.ok);
+}
+
+const turnOn = () => act({op: "on"}, "Turned on. The configuration passed its test, xray runs, and the capture is loaded. It also starts with the router.");
+
+$("#power").onclick = () => S.status.on ? act({op: "off"}, "Turned off. Your network is on plain internet, also after a restart of the router. This page stays reachable.") : turnOn();
+$("#again").onclick = turnOn;
+$("#run").onclick = () => act({op: "refresh"}, "Refresh started. It takes some minutes.");
+$("#schedule").onclick = () => act({op: "schedule", on: !S.status.schedule});
+$("#problems").onclick = () => { S.problems = !S.problems; drawLog(true); };
+$("#follow").onclick = () => { S.follow = !S.follow; drawLog(true); };
+// Made here from the fetched lines: a browser may refuse a download from a
+// certificate it was told to accept.
+$("#download").onclick = () => {
+  const text = S.lines.map(l => `${l.t} ${l.msg}\n`).join("");
+  const a = el("a", {href: URL.createObjectURL(new Blob([text], {type: "text/plain"})), download: S.unit + ".log"});
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("#out").onclick = async () => { await api("/api/logout", {}); signedOut(); };
+document.addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.page) go(b.dataset.page);
+  if (b.dataset.log) go("logs", b.dataset.log);
+  if (b.dataset.unit) go("logs", b.dataset.unit);
+});
+for (const [unit, name] of UNITS) {
+  const b = el("button", {type: "button", textContent: name});
+  b.dataset.unit = unit;
+  $("#units").append(b);
+}
+$("#login").onsubmit = async e => {
+  e.preventDefault();
+  const button = $("#login button"), error = $("#loginerr");
+  button.disabled = true;
+  const answer = await api("/api/login", {password: $("#password").value});
+  button.disabled = false;
+  error.hidden = answer.ok;
+  if (answer.ok) { $("#password").value = ""; say(); await load(); return; }
+  const minutes = Math.ceil((answer.wait || 0) / 60);
+  error.textContent = answer.error + (answer.wait ? ` Try again in ${minutes === 1 ? "1 minute" : minutes + " minutes"}.` : "");
+};
+let width = 0;
+new ResizeObserver(() => {
+  const w = $("#overview").clientWidth;
+  if (w && w !== width && S.status) { width = w; track(S.status); }
+}).observe($("#overview"));
+setInterval(() => {
+  if (document.hidden || $("#app").hidden || S.busy) return;
+  load();
+  if (S.page === "logs" && S.follow) loadLog();
+}, 4000);
+load();
+</script>
+</html>

@@ -1,0 +1,28 @@
+[Unit]
+Description=Web page for xray-tproxy
+# Not tied to xray.service: the page has to open when the proxy is off or broken.
+After=network.target xray-ui-helper.socket
+Wants=xray-ui-helper.socket
+
+[Service]
+User=xray-ui
+ExecStart=/usr/bin/python3 /usr/local/lib/xray-ui/server.py
+Restart=always
+RestartSec=5s
+# The sessions, so a restart signs nobody out.
+StateDirectory=xray-ui
+StateDirectoryMode=0700
+
+# It faces the network, so it gets nothing: whatever needs root it asks of
+# xray-ui-helper.socket, which only this account can open.
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+MemoryMax=128M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

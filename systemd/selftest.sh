@@ -54,6 +54,7 @@ up() {
     --security-opt apparmor=unconfined --security-opt seccomp=unconfined \
     --security-opt writable-cgroups=true --cgroupns private --tmpfs /run --tmpfs /tmp \
     -v "$PWD/nftables.conf:/etc/xray/nftables.conf:ro" \
+    -v "$PWD/capture.nft:/etc/xray/capture.nft:ro" \
     -v "$PWD/systemd/xray.service:/usr/lib/systemd/system/xray.service:ro" \
     -v "$PWD/systemd/xray-nftables.service:/usr/lib/systemd/system/xray-nftables.service:ro" \
     "$IMAGE" >/dev/null

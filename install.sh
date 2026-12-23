@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # install - put the system pieces in place. Run once, as root.
 #
-#   ./install.sh                 install units + ruleset, seed /etc/xray/conf
+#   ./install.sh                 install units + ruleset + web page, seed
+#                                /etc/xray/conf
 #   ./install.sh --force-units   overwrite units and nftables.conf, keep conf/
+#                                and capture.nft
 #   ./uninstall.sh               undo it; --purge takes the confdir too
 #
 # What it does NOT do is manage your nodes. The confdir is generated:
@@ -25,7 +27,7 @@ esac; done
 [[ $EUID -eq 0 ]] || { echo "run as root: sudo $0" >&2; exit 1; }
 cd "$(dirname "$(readlink -f "$0")")"
 
-for t in xray nft ip; do
+for t in xray nft ip python3; do
   command -v "$t" >/dev/null || { echo "missing: $t" >&2; exit 1; }
 done
 
@@ -36,6 +38,11 @@ done
 if ! id -u xray >/dev/null 2>&1; then
   useradd --system --no-create-home --shell /usr/sbin/nologin xray
   echo "created system user: xray"
+fi
+# The web page's own account, with no rights: it asks the root helper.
+if ! id -u xray-ui >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin xray-ui
+  echo "created system user: xray-ui"
 fi
 
 install -d -m 0755 /etc/xray
@@ -67,11 +74,18 @@ put() {   # put <src> <dst> - never clobber without --force-units
 # the distro's nftables package ships, and /etc/nftables.conf is that
 # package's config file - installing over both means a package update
 # silently reverts the capture, or its ruleset flushes ours.
+# Yours once written, --force-units included.
+if [[ ! -e /etc/xray/capture.nft ]]; then
+  install -m 0644 capture.nft /etc/xray/capture.nft; echo "wrote  /etc/xray/capture.nft"
+fi
 put nftables.conf                 /etc/xray/nftables.conf
 put systemd/xray.service          /usr/lib/systemd/system/xray.service
 put systemd/xray-nftables.service /usr/lib/systemd/system/xray-nftables.service
 put systemd/xray-refresh.service  /usr/lib/systemd/system/xray-refresh.service
 put systemd/xray-refresh.timer    /usr/lib/systemd/system/xray-refresh.timer
+put systemd/xray-ui.service         /usr/lib/systemd/system/xray-ui.service
+put systemd/xray-ui-helper.socket   /usr/lib/systemd/system/xray-ui-helper.socket
+put systemd/xray-ui-helper@.service /usr/lib/systemd/system/xray-ui-helper@.service
 
 # A symlink rather than a copy: refresh.sh calls alive.sh and sub2xray.py from
 # its own directory, which `readlink -f` resolves back to this checkout even
@@ -96,9 +110,60 @@ fi
 
 systemctl daemon-reload
 
-# Validate before enabling anything. With a config xray will not load, systemd
+# A ruleset that is already loaded takes up a new nftables.conf only now, and
+# the page's port has to be in it.
+if systemctl is-active -q xray-nftables.service; then
+  systemctl reload xray-nftables.service
+fi
+
+# The web page, ahead of the config check below: it has to open on a router
+# whose configuration is broken. Copied, not linked, because the page's account
+# cannot read a checkout in a home folder. The helper runs from the checkout.
+install -d -m 0755 /usr/local/lib/xray-ui
+install -m 0755 webui/server.py /usr/local/lib/xray-ui/server.py
+install -m 0644 webui/index.html /usr/local/lib/xray-ui/index.html
+ln -sfn "$PWD/webui/helper.py" /usr/local/bin/xray-ui-helper
+install -d -o root -g xray-ui -m 0750 /etc/xray/ui
+if [[ ! -e /etc/xray/ui/ui.json ]]; then
+  echo '{"port": 2081, "days": 30}' > /etc/xray/ui/ui.json
+fi
+if [[ ! -e /etc/xray/ui/cert.key ]]; then
+  xray tls cert -domain="$(uname -n)" -name=xray-tproxy -org=xray-tproxy \
+    -expire=87600h -file=/etc/xray/ui/cert >/dev/null
+  # xray labels its elliptic-curve PKCS#8 key "RSA", which OpenSSL refuses.
+  sed -i 's/ RSA PRIVATE KEY-/ PRIVATE KEY-/' /etc/xray/ui/cert.key
+  echo "wrote  /etc/xray/ui/cert.crt and cert.key"
+fi
+NEW_PASSWORD=
+if [[ ! -e /etc/xray/ui/password ]]; then
+  NEW_PASSWORD=$(./webui/server.py password --generate)
+fi
+# Every run: uninstall.sh hands these to root when it removes the account.
+chgrp xray-ui /etc/xray/ui /etc/xray/ui/*
+chmod 0640 /etc/xray/ui/ui.json /etc/xray/ui/cert.crt /etc/xray/ui/cert.key /etc/xray/ui/password
+systemctl enable --now xray-ui-helper.socket
+systemctl enable xray-ui.service
+systemctl restart xray-ui.service
+echo
+echo "web page:    https://<this router>:2081, for example:"
+ip -4 -o addr show scope global | awk '{ sub("/.*", "", $4); print "             https://" $4 ":2081" }'
+if [[ -n "$NEW_PASSWORD" ]]; then
+  echo "$NEW_PASSWORD   (shown once; new one: sudo $PWD/webui/server.py password)"
+  echo "certificate: SHA-256 $(python3 -c 'import hashlib, ssl
+pem = open("/etc/xray/ui/cert.crt").read()
+print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).digest().hex(":").upper())')"
+fi
+if ! grep -q '/etc/xray/capture.nft' /etc/xray/nftables.conf; then
+  echo "WARNING: /etc/xray/nftables.conf is from an older install and may capture" >&2
+  echo "  the page's port. Save your edits to it, then: ./install.sh --force-units" >&2
+fi
+echo
+
+# Validate before enabling xray. With a config xray will not load, systemd
 # gives up on it and unloads the capture, and the host runs unproxied.
-if compgen -G "/etc/xray/conf/*.json" >/dev/null; then
+if [[ -e /etc/xray/ui/off.json ]] && ! systemctl is-enabled -q xray.service; then
+  echo "off    the proxy was turned off on the web page, so it stays off"
+elif compgen -G "/etc/xray/conf/*.json" >/dev/null; then
   if xray -test -confdir /etc/xray/conf; then
     systemctl enable --now xray.service
     # Named although xray.service starts it too: a unit file that put() kept
@@ -110,12 +175,12 @@ if compgen -G "/etc/xray/conf/*.json" >/dev/null; then
     echo "            journalctl -u xray -f"
   else
     echo
-    echo "config did not pass -test; nothing was started." >&2
+    echo "config did not pass -test; xray was not started." >&2
     echo "Fix /etc/xray/conf, then: systemctl enable --now xray xray-nftables" >&2
     exit 1
   fi
 else
   echo
-  echo "no config yet, so nothing was started. Generate the confdir above, then:"
+  echo "no config yet, so xray was not started. Generate the confdir above, then:"
   echo "  systemctl enable --now xray xray-nftables"
 fi
