@@ -342,6 +342,8 @@ def overview():
             continue
         field = {"key": key, "group": group, "label": label, "unit": unit, "help": more,
                  "kept": kept, "value": values.get(key)}
+        if key in NUMBERS:
+            field["number"] = True
         if key == "strat":
             field["options"] = STRATEGIES
         if key == "log":

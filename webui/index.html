@@ -78,7 +78,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 #groups button[aria-pressed=true]{background:var(--s2);color:var(--ink);font-weight:600}
 .set>select{display:none}.set h3{margin-bottom:6px}
 .fld{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,230px);gap:2px 18px;padding:10px 0;border-top:1px solid var(--ln);align-items:center;align-content:start}.fld:first-child{border-top:0}
-.fld>label,.fld>b{font-weight:500;overflow-wrap:anywhere}.fld .h,.fld .c{grid-column:1;color:var(--mut);font-size:12.5px;overflow-wrap:anywhere}.fld .c{font-size:12px}
+.fld>label,.fld>b{font-weight:500;overflow-wrap:anywhere}.fld .h,.fld .c{grid-column:1;color:var(--mut);font-size:12.5px;overflow-wrap:anywhere}.fld .c{font:12px/1.55 ui-monospace,monospace}.fld .v>input[inputmode=numeric]{text-align:end}
 .fld .v{grid-row:1/span 3;grid-column:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.fld .v>input,.fld .v>select{flex:1;min-width:0;width:auto}
 .fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
 .fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
@@ -394,6 +394,7 @@ function fieldRow(f) {
     : el("input", {id, spellcheck: false, autocapitalize: "off", autocomplete: "off",
         type: f.secret ? "password" : "text",
         placeholder: f.value === null ? "Not there yet" : f.secret && f.saved ? "Saved" : ""});
+  if (f.number) input.inputMode = "numeric";
   input.value = value;
   input.disabled = f.value === null;
   input.dataset.set = f.key;
