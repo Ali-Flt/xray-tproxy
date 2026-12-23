@@ -3,6 +3,7 @@
 #
 #   ./alive.sh                    report only
 #   ./alive.sh --prune            delete the dead
+#   ./alive.sh --failed           every failing tag and when it first failed
 #   ./alive.sh --prune && sub2xray.py export > working.txt   # the survivors
 #   ./alive.sh --help
 #   ./alive.sh selftest           stub journalctl; no service, no network
@@ -53,13 +54,14 @@ UNIT="${ALIVE_UNIT:-xray.service}"
 # The installed unit is a system unit; --user is kept for a per-user setup.
 SCOPE="${ALIVE_SCOPE:---system}"
 SINCE="${ALIVE_SINCE:--1h}"
-PRUNE=0; RUNTEST=0
+PRUNE=0; FAILED=0; RUNTEST=0
 # Rejected, not ignored: a dropped flag is silent, and that is the bug that made
 # this tool look like it could not write.
 for a in "$@"; do case "$a" in
   --prune)  PRUNE=1 ;;
+  --failed) FAILED=1 ;;
   selftest) RUNTEST=1 ;;
-  *) echo "usage: $0 [--prune|selftest]   (--help for the rest)" >&2; exit 1 ;;
+  *) echo "usage: $0 [--prune|--failed|selftest]   (--help for the rest)" >&2; exit 1 ;;
 esac; done
 # The selftest lives here rather than beside the script, like wg-peer's and
 # sub2xray's. Body is unindented on purpose: it contains heredocs.
@@ -246,10 +248,32 @@ grep -q 'burstObservatory never emits it' <<<"$out" || die "--help stopped early
 if grep -q 'set -euo' <<<"$out"; then die "--help leaked past the header into the script"; fi
 ok "--help prints the header block, and only that"
 
+# The web page's "Failing since": your own proxies too, each at its first failure.
+own=${W//prox-de-2/prox-manual-home}
+journal "${W#*xray\[1\]: }" "${own#*xray\[1\]: }" "${W#*xray\[1\]: }"
+out=$("$ALIVE" --failed)
+[[ "$out" == $'prox-de-2 00:22\nprox-manual-home 00:22' ]] || die "--failed: $out"
+ok "--failed names every failing proxy once, with the time it first failed"
+
+reset_pool
+echo '{"outbounds":[{"tag":"prox-manual-home","protocol":"vless","settings":{"address":"home.example"}}]}' \
+  > "$work/conf/60-manual.json"
+cp "$work/conf/60-manual.json" "$work/manual.expected"
+"$ALIVE" --prune >/dev/null
+cmp -s "$work/conf/60-manual.json" "$work/manual.expected" || die "your own proxy was pruned"
+ok "--prune leaves your own proxies, failing or not"
+
 echo "selftest ok"
 }
 
 (( ! RUNTEST )) || { selftest; exit 0; }
+# For the web page, which shows your own proxies too: those are in no pool file.
+if (( FAILED )); then
+  journalctl "$SCOPE" -u "$UNIT" --since "$SINCE" --no-pager -o cat \
+    | sed -nE 's/^[0-9/]+ ([0-9]{2}:[0-9]{2}):[0-9.]+ .*error ping .* with (prox-[A-Za-z0-9_-]+):.*/\2 \1/p' \
+    | awk '!seen[$1]++'
+  exit 0
+fi
 command -v jq >/dev/null || { echo "jq not on PATH" >&2; exit 1; }
 compgen -G "$CONFDIR/50-pool-*.json" >/dev/null || {
   echo "no pool files in $CONFDIR - run: sub2xray.py pool --name <name> <sub>" >&2; exit 1; }

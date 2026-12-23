@@ -4,8 +4,8 @@
 #   sudo ./uninstall.sh           units, ruleset, routing, the web page and its
 #                                 account. Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
-#                                 list, the page's password and certificate,
-#                                 and the xray user
+#                                 list, the proxies turned off, the page's
+#                                 password and certificate, and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root
 #
@@ -21,7 +21,7 @@
 #   point they are the only remaining way to clean up.
 #
 # ⚠ --purge deletes credentials, with no backup and no undo: pool files carry
-#   uuids, passwords and reality keys, 05-wireguard.json carries the wireguard
+#   uuids, passwords and reality keys, as does disabled.json, 05-wireguard.json carries the wireguard
 #   SERVER key, and working.txt is the published node list. Without it, all of
 #   that is left exactly where it is and only the system pieces are removed.
 #

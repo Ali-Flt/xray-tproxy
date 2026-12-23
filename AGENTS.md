@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, switches what goes through the pool, edits the listed sites and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -21,7 +21,7 @@ The README is the user-facing guide. Read it before changing anything.
 | `nftables.conf` | the capture ruleset. Owns one table, `ip xray`. |
 | `capture.nft` | the values the ruleset includes. Installed once, then the user's. |
 | `webui/server.py`, `webui/index.html` | the web page. Runs as `xray-ui`, which has no rights. |
-| `webui/helper.py` | the only part of the page that runs as root, once per request. It imports `sub2xray.py` from the checkout for the routing edits. |
+| `webui/helper.py` | the only part of the page that runs as root, once per request. It imports `sub2xray.py` from the checkout for the routing and proxy edits, and runs `alive.sh --failed` for their state. |
 | `systemd/xray-ui*` | the page's service, and the socket that starts the helper. |
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
@@ -29,7 +29,7 @@ The README is the user-facing guide. Read it before changing anything.
 | `systemd/xray-refresh.{service,timer}` | runs `refresh.sh` every 30 minutes, measured from the end of the last cycle. |
 | `sub2xray.py` | builds the xray confdir from subscriptions (`init`, `pool`, `export`, `names`). |
 | `refresh.sh` | one refresh cycle: fetch, restart, prune until quiet, publish. |
-| `alive.sh` | reads the xray journal to find dead nodes, and prunes them with `--prune`. |
+| `alive.sh` | reads the xray journal to find dead nodes, prunes them from the pool with `--prune`, and lists them for the page with `--failed`. |
 | `wg-peer.sh` | manages a WireGuard inbound and its peers in the confdir. |
 | `telegram/` | a Telethon bot in a container that posts new nodes to a Telegram chat. |
 
@@ -50,8 +50,10 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The `dns-proxied` server needs `skipFallback`, or xray asks it first for every name that is not listed too, without any error. `dns-direct` must not have it, because listed names fall back to it.
 - While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
+- Your own proxies live in `60-manual.json`, outside the pool glob, so a refresh never prunes or publishes them. Keep them there.
+- A proxy that is off is in `/etc/xray/disabled.json` and nowhere in the confdir, or `pool` brings it back. It is matched by server and credential (`node_id`), because tags are positional.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
-- One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.
+- One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write, and the page about every proxy you add. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.
 - Xray's own error can quote a user ID or a key. Do not print it where the journal keeps it.
 - The socks/http inbound defaults to `0.0.0.0` with no auth.
 - Probe cost grows with the whole pool, not per subscription.
