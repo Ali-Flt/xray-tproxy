@@ -185,7 +185,7 @@ class Server(http.server.ThreadingHTTPServer):
 
     def finish_request(self, request, address):
         # The handshake happens here, in the request's own thread, so a client
-        # that stalls it holds up nobody else.
+        # that stalls it takes one place, not the whole server.
         request.settimeout(TIMEOUT)
         if not self.tls:
             return super().finish_request(request, address)
@@ -303,8 +303,8 @@ def password_command(generate):
 
 
 def selftest():
-    """The web page as asked for: one password, once per device every 30 days,
-    also from the internet; no rights of its own, only fixed requests."""
+    """The web page's sign-in as asked for: one password, once per device every
+    30 days; a change only from this page, and only as a fixed request."""
     global DIR, STATE, HELPER
     import http.client
     import socketserver
@@ -401,6 +401,12 @@ def selftest():
         set_password("another password")
         assert call("GET", "/api/status", cookie=session)[0] == 401
         ok("a new password signs every device out")
+
+        with open(box + "/ui.json", "w") as f:
+            json.dump({"days": 0}, f)
+        status, cookie, _ = login("another password")
+        assert status == 200 and call("GET", "/api/status", cookie=cookie.split("; ")[0])[0] == 401
+        ok("a sign-in past its days is refused, though the cookie is still sent")
 
         server.shutdown()
         server.server_close()

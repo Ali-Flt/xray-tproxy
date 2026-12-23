@@ -110,7 +110,7 @@ def log_lines(unit):
 
 
 def last_refresh():
-    """What the latest finished run of the refresh unit came to."""
+    """What the latest run of the refresh unit came to; "none" while it runs."""
     entries = journal(REFRESH, 300)
     starts = [i for i, e in enumerate(entries)
               if e["pid"] == "1" and e["message"].startswith("Starting ")]
@@ -401,7 +401,6 @@ elif name == "ip":
     if st.get("loaded"):
         print("100: from all fwmark 0x1 lookup 100" if args[0] == "rule" else "local default dev lo")
 elif name == "ss":
-    # The real one without the process column, which it cannot always fill in.
     if args[-1] == "sport = :12345":
         print("LISTEN 0 4096 *:12345 *:*")
 elif name == "journalctl":
@@ -495,6 +494,11 @@ def selftest():
                    for u in (XRAY, NFT, TIMER)), units
         ok("on enables both services and brings the schedule back")
 
+        # as from a second device whose page still shows the proxy on
+        assert ask({"op": "off"}) == {"ok": True} and ask({"op": "off"}) == {"ok": True}
+        assert ask({"op": "on"}) == {"ok": True} and state()["units"][TIMER]["enabled"]
+        ok("a second off keeps the schedule for the next on")
+
         assert ask({"op": "schedule", "on": False}) == {"ok": True}
         assert ask({"op": "off"}) == {"ok": True}
         assert ask({"op": "on"}) == {"ok": True}
@@ -556,7 +560,9 @@ def selftest():
         last = journalled(start, published, done, start,
                           ["1", 4, "xray-refresh.service: Failed with result 'exit-code'."])
         assert last["result"] == "failed", last
-        assert journalled(start, ["1", 6, "Stopped xray-refresh.service - Refresh..."])["result"] == "stopped"
+        # systemd's two lines for a run the page's Off stopped
+        assert journalled(start, ["1", 4, "xray-refresh.service: Failed with result 'signal'."],
+                          ["1", 6, "Stopped xray-refresh.service - Refresh..."])["result"] == "stopped"
         ok("the last refresh is read as finished, failed or stopped")
 
         state(units=on_units(), journal={XRAY: [

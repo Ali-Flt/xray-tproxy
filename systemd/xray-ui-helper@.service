@@ -11,3 +11,5 @@ ProtectHome=read-only
 NoNewPrivileges=true
 # The page asks every few seconds; without this each time is two journal lines.
 LogLevelMax=notice
+# Without this a crash's traceback falls under that limit too.
+SyslogLevel=err

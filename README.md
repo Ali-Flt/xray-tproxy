@@ -18,7 +18,7 @@ sudo ./install.sh                              # validates the confdir, enables 
 sudo systemctl enable --now xray-refresh.timer # every 30 min from here
 ```
 
-The second `install.sh` is not a typo: the first had no config to check, the second runs `xray -test` against it and only then starts anything.
+The second `install.sh` is not a typo: the first had no config to check, the second runs `xray -test` against it and only then starts xray and the capture.
 
 Then the Telegram publisher:
 
@@ -39,8 +39,8 @@ To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, 
 ## The web page
 
 `install.sh` starts a page on port 2081 of every address the router has, over HTTPS.
-It prints the address, a password and the certificate's fingerprint.
-The password is printed only once.
+It prints the address, and on the first run a password and the certificate's fingerprint.
+Those two are printed only once.
 The router makes its own certificate, so a browser warns the first time.
 Some browsers, such as Chrome, ask again after a while, and the fingerprint should be the same each time.
 Compare the fingerprint it shows with the printed one, then accept it.
@@ -51,7 +51,7 @@ The page can:
 - run a refresh now, and turn the refresh schedule on and off
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
 
-A log is shown as the journal holds it, and xray's errors can quote a user ID or a key.
+A log is shown unredacted, and xray's errors can quote a user ID or a key.
 Treat a downloaded log as a secret.
 
 Off stops the schedule and a running refresh, then removes the capture and stops xray.
@@ -77,6 +77,7 @@ A proxy you turned off on the page stays off through that.
 The number of days and the paths of your own certificate and key (`cert`, `key`) are in `/etc/xray/ui/ui.json`.
 Restart `xray-ui` after editing it.
 The account `xray-ui` must be able to read both files.
+The page cannot see files under `/home`, `/root` or `/tmp`.
 
 ## What the timer does
 

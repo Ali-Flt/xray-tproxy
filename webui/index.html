@@ -299,7 +299,7 @@ $("#run").onclick = () => act({op: "refresh"}, "Refresh started. It takes some m
 $("#schedule").onclick = () => act({op: "schedule", on: !S.status.schedule});
 $("#problems").onclick = () => { S.problems = !S.problems; drawLog(true); };
 $("#follow").onclick = () => { S.follow = !S.follow; drawLog(true); };
-// Made here from the lines on screen: a browser may refuse a download from a
+// Made here from the fetched lines: a browser may refuse a download from a
 // certificate it was told to accept.
 $("#download").onclick = () => {
   const text = S.lines.map(l => `${l.t} ${l.msg}\n`).join("");

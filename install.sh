@@ -159,7 +159,7 @@ if ! grep -q '/etc/xray/capture.nft' /etc/xray/nftables.conf; then
 fi
 echo
 
-# Validate before enabling anything. With a config xray will not load, systemd
+# Validate before enabling xray. With a config xray will not load, systemd
 # gives up on it and unloads the capture, and the host runs unproxied.
 if [[ -e /etc/xray/ui/off.json ]] && ! systemctl is-enabled -q xray.service; then
   echo "off    the proxy was turned off on the web page, so it stays off"
@@ -175,12 +175,12 @@ elif compgen -G "/etc/xray/conf/*.json" >/dev/null; then
     echo "            journalctl -u xray -f"
   else
     echo
-    echo "config did not pass -test; nothing was started." >&2
+    echo "config did not pass -test; xray was not started." >&2
     echo "Fix /etc/xray/conf, then: systemctl enable --now xray xray-nftables" >&2
     exit 1
   fi
 else
   echo
-  echo "no config yet, so nothing was started. Generate the confdir above, then:"
+  echo "no config yet, so xray was not started. Generate the confdir above, then:"
   echo "  systemctl enable --now xray xray-nftables"
 fi
