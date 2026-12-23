@@ -209,7 +209,7 @@ Xray can match a peer's traffic to these rules only when the WireGuard inbound h
 
 **With only the listed sites on the pool, every other name needs `8.8.8.8`.** It is looked up directly, at `https://8.8.8.8/dns-query`.
 On a network that blocks that address, no unlisted site opens.
-Put another DNS-over-HTTPS server in the `address` of `dns-direct` in `10-routing.json`, then restart xray.
+Put another DNS-over-HTTPS server, by its IP address, in the `address` of `dns-direct` in `10-routing.json`, then restart xray.
 The web page and every refresh keep that edit; `init --force` does not.
 
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
@@ -284,6 +284,7 @@ Nothing changes on the devices.
 An older checkout looked up the names of unlisted sites through the pool first, and directly only when that failed.
 Step 3 corrects that, and step 4 puts it into effect.
 To keep your own `10-routing.json`, add `"skipFallback": true` to its `dns-proxied` server instead, and restart xray.
+Do that only if that server has a `domains` list; without one, every name would be looked up directly.
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
 Run step 4 again and repeat the test: step 4 now skips the links the new Xray refuses, and it keeps the old pool when no subscription answers.
