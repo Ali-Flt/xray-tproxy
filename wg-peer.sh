@@ -125,11 +125,13 @@ ensure_server_key() {
     local existing
     existing=$(jq -r '.inbounds[]|select(.protocol=="wireguard")|.settings.secretKey // ""' "$XRAY_CONF")
     if [[ -n "$existing" && "$existing" != "<"* ]]; then
-      printf '%s' "$existing" > "$WG_STATE/server.key"     # adopt a running key
+      (umask 077; printf '%s' "$existing" > "$WG_STATE/server.key")     # adopt a running key
     else
       (umask 077; wg genkey > "$WG_STATE/server.key")
     fi
     wg pubkey < "$WG_STATE/server.key" > "$WG_STATE/server.pub"
+  else
+    chmod 600 "$WG_STATE/server.key"     # older versions saved an adopted key readable
   fi
   # splice the key into the config whenever it's missing or still a placeholder
   # (covers fresh config against an existing state key - e.g. re-init)
@@ -376,6 +378,19 @@ selftest() {
     || { echo "FAIL: regen changed carol's IP rebuilding the config" >&2; exit 1; }
   [[ "$(cat "$WG_STATE/server.key")" == "$sk_before" ]] \
     || { echo "FAIL: regen rolled the server key" >&2; exit 1; }
+
+  # --- a server key taken over from the config is as private as a generated one ---
+  rm -f "$WG_STATE/server.key"
+  ( umask 022; cmd_regen ) >/dev/null 2>&1
+  [[ "$(cat "$WG_STATE/server.key")" == "$sk_before" ]] \
+    || { echo "FAIL: regen did not take over the server key in the config" >&2; exit 1; }
+  [[ "$(stat -c %a "$WG_STATE/server.key")" == "600" ]] \
+    || { echo "FAIL: server key taken over from the config is not 600" >&2; exit 1; }
+  # REGRESSION: older versions saved that key with the caller's umask
+  chmod 644 "$WG_STATE/server.key"
+  cmd_regen >/dev/null 2>&1
+  [[ "$(stat -c %a "$WG_STATE/server.key")" == "600" ]] \
+    || { echo "FAIL: regen left the server key of an older version readable" >&2; exit 1; }
 
   # --- regen: rebuild a .conf that is gone while the peer is still configured ---
   local ip_carol; ip_carol=$(cmd_list | grep "$pub_carol" | cut -f1)

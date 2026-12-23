@@ -278,6 +278,7 @@ sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 
 In `selective` mode an older checkout sent the listed sites of WireGuard peers out directly, and `regen` corrects that.
 From then on the rules for ads and torrents apply to peers too.
+An older checkout could also save the WireGuard server key, `~/.local/share/wg-peer/server.key`, readable by other accounts, and `regen` corrects that too.
 Run `regen` the way you ran `add`, with the same `WG_ENDPOINT` and `WG_DNS`, because it writes both into the stored client files.
 Nothing changes on the devices.
 
