@@ -181,9 +181,9 @@ async function api(path, body) {
   try {
     r = await fetch(path, body && {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
   } catch {
-    return {ok: false, error: "The router did not answer."};
+    return {ok: false, lost: true, error: "The router did not answer."};
   }
-  const answer = await r.json().catch(() => ({ok: false, error: "The router did not answer."}));
+  const answer = await r.json().catch(() => ({ok: false, lost: true, error: "The router did not answer."}));
   if (r.status === 401 && path !== "/api/login") signedOut();
   return answer;
 }
@@ -200,6 +200,7 @@ function say(text, bad, from, lead) {
 function signedOut() {
   S.status = null;
   S.draft = clean();
+  S.waiting = false;
   $("#app").hidden = true;
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
 }
@@ -426,7 +427,9 @@ async function applyChanges() {
   }
   await load();
   if (!S.status) return;
-  if (!answer.ok) {
+  if (answer.lost) {
+    say(`${answer.error} The change may or may not have been made. This page shows what is in effect once the router answers.`, true, "", "No answer.");
+  } else if (!answer.ok) {
     const running = S.status.on && !S.status.dead;
     if (answer.rolledBack) say(answer.error, true, "", "Taken back.");
     else say(`${answer.error} ${running ? "xray keeps running with the old settings." : "The old settings stay."}`, true, "", "Refused, nothing changed.");

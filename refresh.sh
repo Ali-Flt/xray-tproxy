@@ -58,7 +58,7 @@
 #
 # ⚠ Every cycle starts from an EMPTY pool: the existing 50-pool-*.json are set
 #   aside before the first fetch, so a cycle keeps only what it fetched itself.
-#   `pool` rewrites the pool it is named for and nothing else, so a subscription
+#   `pool` rewrites no pool but the one it is named for, so a subscription
 #   dropped from $SUBS, renamed, or simply not answering would otherwise leave
 #   its nodes on disk for ever, re-probed every interval with no source left to
 #   confirm them. Set ASIDE rather than deleted, because an empty confdir does
@@ -193,8 +193,8 @@ cleanup() {
 fetch_pools() {
   [[ -r "$SUBS" ]] || { say "no subscription list at $SUBS"; return 1; }
   local name url tmp n=0 ok=0 saved="$WORK/prev"
-  # ⚠ The cycle starts from an empty pool. `pool` only ever rewrites the pool
-  # it was named for, so without this a subscription dropped from $SUBS,
+  # ⚠ The cycle starts from an empty pool. `pool` rewrites no other pool than
+  # the one it was named for, so without this a subscription dropped from $SUBS,
   # renamed, or one that stops answering leaves its nodes on disk permanently -
   # probed every interval, with nothing upstream left to vouch for them.
   #
@@ -421,7 +421,7 @@ ok "the survivors are published 0600, and the pruned node is not among them"
 ok "every prune is followed by a restart, or the journal keeps reporting it"
 
 # ⚠ A pool nobody fetches any more must not survive the cycle. `pool` rewrites
-# only the pool it is named for, so a subscription dropped from $SUBS - or one
+# no other pool than the one it is named for, so a subscription dropped from $SUBS - or one
 # that simply stops answering - would otherwise leave its nodes on disk for
 # ever, probed every interval with no source left to vouch for them.
 cat > "$work/conf/50-pool-gone-01.json" <<'EOF'

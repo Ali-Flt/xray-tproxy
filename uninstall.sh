@@ -103,7 +103,7 @@ remove_files() {
   say "removing units and the launcher"
   rm -f "$UNITS/xray.service" "$UNITS/xray-nftables.service" \
         "$UNITS/xray-refresh.service" "$UNITS/xray-refresh.timer" "$LINK"
-  rm -f "$ROOT/run/xray-refresh.lock"
+  rm -f "$ROOT/run/xray-refresh.lock" "$ROOT/run/xray-conf.lock"
   systemctl daemon-reload >/dev/null 2>&1 || true
   systemctl reset-failed xray.service xray-nftables.service \
                          xray-refresh.service >/dev/null 2>&1 || true
@@ -166,6 +166,8 @@ seed() {
         "$work/root/usr/local/bin/xray-refresh" \
         "$work/root/etc/xray/conf/50-pool-x-01.json" \
         "$work/root/var/lib/xray/working.txt"
+  mkdir -p "$work/root/run"
+  touch "$work/root/run/xray-refresh.lock" "$work/root/run/xray-conf.lock"
   mkdir -p "$work/root/usr/local/lib/xray-ui" "$work/root/etc/xray/ui" \
            "$work/root/var/lib/xray-ui"
   touch "$work/root/usr/lib/systemd/system/xray-ui.service" \
@@ -184,6 +186,10 @@ out=$(run) || die "a plain uninstall exited non-zero: $out"
 [[ ! -e "$work/root/usr/lib/systemd/system/xray-refresh.timer" ]] || die "the timer survived"
 [[ ! -e "$work/root/usr/local/bin/xray-refresh" ]] || die "the launcher survived"
 ok "units and the launcher are removed"
+
+[[ ! -e "$work/root/run/xray-refresh.lock" && ! -e "$work/root/run/xray-conf.lock" ]] \
+  || die "a lock file survived"
+ok "the lock files are removed"
 
 # install.sh adds the web page, so uninstall.sh removes it.
 for f in usr/lib/systemd/system/xray-ui.service usr/lib/systemd/system/xray-ui-helper.socket \

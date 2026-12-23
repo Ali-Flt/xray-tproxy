@@ -144,7 +144,7 @@ def ask_helper(request):
             with s.makefile() as reply:
                 return json.loads(reply.readline())
     except (OSError, ValueError):
-        return {"ok": False, "error": "The helper did not answer. "
+        return {"ok": False, "lost": True, "error": "The helper did not answer. "
                                       "On the router: journalctl -u 'xray-ui-helper@*'"}
 
 
@@ -408,10 +408,17 @@ def selftest():
         assert status == 200 and call("GET", "/api/status", cookie=cookie.split("; ")[0])[0] == 401
         ok("a sign-in past its days is refused, though the cookie is still sent")
 
-        server.shutdown()
-        server.server_close()
+        # review finding: the page must tell a lost answer from a refusal
         stub.shutdown()
         stub.server_close()
+        os.remove(box + "/ui.json")
+        session = login("another password")[1].split("; ")[0]
+        _, _, data = call("POST", "/api/do", {"op": "apply"}, session)
+        assert json.loads(data)["lost"] is True, data
+        ok("an answer the helper never gave is marked as lost, not as a refusal")
+
+        server.shutdown()
+        server.server_close()
     print("selftest ok")
 
 

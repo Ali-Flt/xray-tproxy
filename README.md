@@ -138,7 +138,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | path | owner | holds |
 |---|---|---|
 | `/etc/xray/conf/00-inbounds.json` | `sub2xray init` | tproxy door, socks/http port, `log` |
-| `/etc/xray/conf/10-routing.json` | `sub2xray init` | dns, outbounds, observatory, balancer, rules |
+| `/etc/xray/conf/10-routing.json` | `sub2xray init`; then `pool`, `refresh.sh` and the web page | dns, outbounds, observatory, balancer, rules |
 | `/etc/xray/conf/05-wireguard.json` | `wg-peer` | wireguard inbound: server key + peers |
 | `/etc/xray/conf/50-pool-<name>-NN.json` | `sub2xray pool` | one subscription's outbounds, chunked |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |

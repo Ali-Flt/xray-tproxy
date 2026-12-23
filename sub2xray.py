@@ -7,9 +7,10 @@
     xray run -confdir conf
     python3 sub2xray.py export > working.txt   # the pool, back as URIs
 
-Three commands because they have different lifecycles. `init` writes the config
-you then hand-edit and rarely touch; `pool` rewrites node files every refresh.
-Conflating them is how a subscription refresh silently reverts your routing.
+`init`, `pool` and `export` are apart because they have different lifecycles.
+`init` writes the config you then hand-edit and rarely touch; `pool` rewrites
+node files every refresh, and in 10-routing.json only the dns-nodes names, which
+`names` also brings up to date. Conflating them is how a subscription refresh silently reverts your routing.
 `export` is the way back out, and owns no state of its own: it rebuilds each
 URI from the outbound, so after `alive.sh --prune` it prints what survived.
 
@@ -35,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from urllib.parse import urlparse, urlsplit, parse_qs, unquote, urlencode, quote
 
@@ -1112,8 +1114,8 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
 
 
 # ---- the routing switch and the listed sites --------------------------------
-# Shared by init, pool and the web page's helper, which edit 10-routing.json
-# value by value, so that hand edits stay.
+# Shared by init, pool and the web page's helper. The last two edit
+# 10-routing.json value by value, so that hand edits stay.
 
 def only(found, what):
     if len(found) != 1:
@@ -1213,13 +1215,19 @@ def subscriptions_path(outdir):
 def replace_file(path, text):
     """Swap a file's content in one step, keeping its owner and mode."""
     old = os.stat(path)
-    new = path + ".new"          # not *.json, so -confdir never reads it
-    with open(new, "w") as f:
-        os.fchmod(f.fileno(), old.st_mode & 0o7777)
-        if (old.st_uid, old.st_gid) != (os.geteuid(), os.getegid()):
-            os.fchown(f.fileno(), old.st_uid, old.st_gid)
-        f.write(text)
-    os.replace(new, path)
+    # Root writes in a folder xray owns: the name must be unguessable, or a
+    # planted symlink is followed. Not *.json, so -confdir never reads it.
+    fd, new = tempfile.mkstemp(".new", os.path.basename(path) + ".", os.path.dirname(path) or ".")
+    try:
+        with open(fd, "w") as f:
+            os.fchmod(fd, old.st_mode & 0o7777)
+            if (old.st_uid, old.st_gid) != (os.geteuid(), os.getegid()):
+                os.fchown(fd, old.st_uid, old.st_gid)
+            f.write(text)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
 
 
 def json_text(obj):
@@ -2254,7 +2262,6 @@ def _selftest():
 def _selftest_switch():
     """The web page's routing switch and listed sites, as asked for: both rules
     together, sites added and removed, both surviving a refresh."""
-    import tempfile
     links = ("vless://u1@de1.node.example:443?security=tls&sni=de1.node.example#a\n"
              "trojan://pw@203.0.113.7:443#b\n"
              "ss://2022-blake3-aes-256-gcm:k@NL.node.example.:8388#c\n")
@@ -2305,7 +2312,16 @@ def _selftest_switch():
         assert read(d) == json_text(conf), "pool rewrote a routing file that needed nothing"
         listed = read(d)
 
+        # review finding: a symlink planted where root writes must not be followed
+        victim, trap = box + "/victim", os.path.join(d, ROUTING + ".new")
+        with open(victim, "w") as f:
+            f.write("untouched")
+        os.symlink(victim, trap)
         assert apply(d, subs, "all") == [ROUTING]
+        with open(victim) as f:
+            assert f.read() == "untouched", "a planted symlink was written through"
+        assert not os.path.islink(os.path.join(d, ROUTING))
+        os.remove(trap)
         conf = json.loads(read(d))
         assert tags(conf) == ["lb", "lb"], tags(conf)
         assert conf["dns"]["servers"][0] == {
