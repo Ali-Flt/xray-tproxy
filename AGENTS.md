@@ -78,7 +78,7 @@ python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
 python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray and docker
-python3 webui/server.py selftest   # a local server with a stubbed helper
+python3 webui/server.py selftest   # a local server with a stubbed helper; needs openssl
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q
 systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in containers, keeps their image

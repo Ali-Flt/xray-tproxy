@@ -25,6 +25,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import subprocess
 import sys
 import tempfile
 import threading
@@ -153,6 +154,15 @@ def ask_helper(request):
                                       "On the router: journalctl -u 'xray-ui-helper@*'"}
 
 
+def tls_context():
+    """A new one each time: a context holds a certificate for each key type, so
+    an RSA one loaded beside the router's EC one is never served."""
+    config = settings()
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(config["cert"], config["key"])
+    return tls
+
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     tls = None
@@ -161,7 +171,7 @@ class Server(http.server.ThreadingHTTPServer):
         """like: the page's other listener, whose sign-ins and limits this one shares."""
         if like:
             self.throttle, self.sessions, self.signing_in = like.throttle, like.sessions, like.signing_in
-            self.free, self.tls, self.listeners, self.host = like.free, like.tls, like.listeners, like.host
+            self.free, self.listeners, self.host = like.free, like.listeners, like.host
             host = like.host
         else:
             self.throttle, self.sessions = Throttle(), Sessions()
@@ -310,9 +320,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.close(port)
         if port and answer.get("ok") and not answer.get("busy"):
             answer["port"] = port
-        if body["op"] == "certificate" and answer.get("ok") and self.server.tls:
-            config = settings()         # new connections get it
-            self.server.tls.load_cert_chain(config["cert"], config["key"])
+        if body["op"] == "certificate" and answer.get("ok") and Server.tls:
+            Server.tls = tls_context()      # new connections get it
         self.reply(200, answer)
 
     def moved(self):
@@ -399,6 +408,9 @@ def selftest():
             asked.append(request)
             if request["op"] == "password":      # the helper writes it
                 set_password(request["password"])
+            if request["op"] == "certificate":   # the helper writes where they are
+                with open(box + "/ui.json", "w") as f:
+                    json.dump({"cert": request["cert"], "key": request["key"]}, f)
             refused = request.get("set", {}).get("days") == "0"
             self.wfile.write(b'{"ok": false}\n' if refused else b'{"ok": true}\n')
 
@@ -560,6 +572,40 @@ def selftest():
         ok("the password changes only with the current one, and signs every device out")
         set_password("another password")
 
+        # bug: your own RSA certificate was not served beside the router's EC one
+        def made(name, *kind):
+            pair = box + "/%s.crt" % name, box + "/%s.key" % name
+            subprocess.run(["openssl", "req", "-x509", "-nodes", "-days", "2", "-subj", "/CN=" + name,
+                            "-newkey", *kind, "-out", pair[0], "-keyout", pair[1]],
+                           check=True, capture_output=True)
+            return pair
+
+        routers = made("router", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1")
+        own = made("own", "rsa:2048")
+        with open(box + "/ui.json", "w") as f:
+            json.dump({"cert": routers[0], "key": routers[1]}, f)
+        session = login("another password")[1].split("; ")[0]
+        Server.tls = tls_context()
+        address = ("127.0.0.1", server.server_address[1])
+
+        def served():
+            return ssl.PEM_cert_to_DER_cert(ssl.get_server_certificate(address))
+
+        def der(pair):
+            with open(pair[0]) as f:
+                return ssl.PEM_cert_to_DER_cert(f.read())
+
+        assert served() == der(routers)
+        c = http.client.HTTPSConnection(*address, timeout=10, context=ssl._create_unverified_context())
+        c.request("POST", "/api/do", json.dumps({"op": "certificate", "cert": own[0], "key": own[1]}),
+                  {"Cookie": session, "Content-Type": "application/json",
+                   "Origin": "https://%s:%d" % address})
+        assert c.getresponse().status == 200
+        assert served() == der(own)
+        Server.tls = None
+        os.remove(box + "/ui.json")
+        ok("a certificate you give is the one served from then on")
+
         # bug: a change whose answer was lost was reported as refused
         stub.shutdown()
         stub.server_close()
@@ -585,9 +631,7 @@ def main():
         sys.exit("usage: %s [password [--generate]|selftest]   (--help for the rest)" % sys.argv[0])
     else:
         config = settings()
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(config["cert"], config["key"])
-        Server.tls = tls
+        Server.tls = tls_context()
         server = Server(config["port"])
         threading.Thread(target=server.serve_forever, daemon=True).start()
         if config.get("old_port"):
