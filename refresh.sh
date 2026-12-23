@@ -112,8 +112,10 @@ check_exempt() {
   # xray-nftables has ever started. There is nothing to bypass, so this is not
   # applicable rather than broken, and warning about it would be noise.
   nft list table ip xray >/dev/null 2>&1 || return 0
-  if ! nft list chain ip xray output 2>/dev/null \
-       | grep -qE "skuid \"?($FETCH_USER|$uid)\"?"; then
+  # Not a pipe: grep -q stops at the match, which fails nft, and pipefail then
+  # turns a rule that is there into a missing one.
+  if ! grep -qE "skuid \"?($FETCH_USER|$uid)\"?" \
+       <<<"$(nft list chain ip xray output 2>/dev/null)"; then
     say "WARNING: 'meta skuid $FETCH_USER return' is not in the live ip xray output chain."
     say "  The fetch will be captured, and a pool where everything died blackholes it."
     say "  Check XRAY_USER in /etc/xray/capture.nft, then: systemctl reload xray-nftables"
@@ -330,8 +332,11 @@ stub xray <<'EOF'
 [[ "${1:-}" == "-test" ]] && exit 0
 exit 1
 EOF
+# More after the rule than a pipe holds, so that nft fails, as the real one does,
+# when a check stops reading at the rule.
 stub nft <<'EOF'
-echo "        meta skuid \"$WHO\" return"
+echo "		meta skuid $(id -u "$WHO") return"
+yes "		meta mark 0x00000002 return" | head -n 10000
 EOF
 # runuser -u <who> -- <cmd...>: record who, then run the rest. The point of the
 # whole mechanism is that the fetch leaves as that user, so the test has to see
@@ -371,6 +376,8 @@ grep -q 'refreshed 1 of 1' <<<"$out" || die "the subscription was not pooled: $o
 grep -q 'pruned 1, 2 left' <<<"$out" || die "the failing node was not pruned: $out"
 grep -q 'settled: 2' <<<"$out" || die "the loop never settled: $out"
 ok "one cycle pools, prunes what the journal reported, and settles"
+grep -q 'is not in the live' <<<"$out" && die "it warned although the exemption is loaded: $out"
+ok "an exemption that is loaded is not reported missing"
 
 # ⚠ THE POINT OF THE MECHANISM. In full mode a captured fetch goes out through
 # the very pool it is replacing, and a pool where everything died is blackholed
@@ -450,6 +457,7 @@ ok "a direct fetch that fails is retried through the proxy"
 
 # A ruleset without the exemption is the silent case: the fetch is captured and
 # a dead pool blackholes it, for ever, with every subscription just "failing".
+cp "$work/bin/nft" "$work/nft.exempt"
 stub nft <<'EOF'
 echo "        ip daddr 10.0.0.0/8 return"
 EOF
@@ -465,9 +473,7 @@ EOF
 out=$(run) || die "a first run with no ruleset must not fail: $out"
 grep -q 'is not in the live' <<<"$out" && die "it warned when nothing is captured: $out"
 ok "no capture loaded at all is not reported as a missing exemption"
-stub nft <<'EOF'
-echo "        meta skuid \"$WHO\" return"
-EOF
+cp "$work/nft.exempt" "$work/bin/nft"
 ok "an exemption missing from the LIVE ruleset is said out loud, not assumed"
 
 # Two cycles must not run at once: they restart the same services and rewrite

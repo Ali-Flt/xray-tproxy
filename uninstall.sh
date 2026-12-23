@@ -77,7 +77,7 @@ still_loaded() {
   if nft list table ip xray >/dev/null 2>&1; then
     say "  STILL LOADED: nftables table ip xray"; bad=1
   fi
-  if ip rule show 2>/dev/null | grep -q 'fwmark 0x1 '; then
+  if [[ "$(ip rule show 2>/dev/null)" == *'fwmark 0x1 '* ]]; then
     say "  STILL LOADED: ip rule fwmark 1"; bad=1
   fi
   if [[ -n "$(ip route show table 100 2>/dev/null)" ]]; then
@@ -144,8 +144,12 @@ stub ip <<'EOF'
 echo "ip $*" >> "$CALLS"
 [[ "${1:-}" == "rule" && "${2:-}" == "del" ]] && exit 1   # nothing left to delete
 [[ "${1:-}" == "route" && "${2:-}" == "show" ]] && exit 0 # prints nothing
-[[ "${1:-}" == "rule" && "${2:-}" == "show" ]] && exit 0
-exit 0
+# More after the rule than a pipe holds, so that ip fails, as the real one can,
+# when a check stops reading at the rule.
+if [[ "${1:-} ${2:-}" == "rule show" && -n "${RULE_LEFT:-}" ]]; then
+  echo "32765:	from all fwmark 0x1 lookup 100"
+  yes "32766:	from all lookup main" | head -n 10000
+fi
 EOF
 stub userdel <<'EOF'
 echo "userdel $*" >> "$CALLS"
@@ -224,6 +228,13 @@ grep -q 'STILL LOADED' <<<"$out" || die "it did not report what is still loaded:
   || die "it removed the unit whose ExecStopPost is the last way to clean up"
 [[ -e "$work/root/usr/local/bin/xray-refresh" ]] || die "it removed the launcher anyway"
 ok "a teardown that did not take stops with the units left in place"
+
+seed
+out=$(RULE_LEFT=1 run) && die "a policy rule that is still loaded was taken for gone: $out"
+grep -q 'STILL LOADED: ip rule fwmark 1' <<<"$out" || die "it did not name the policy rule: $out"
+[[ -e "$work/root/usr/lib/systemd/system/xray-nftables.service" ]] \
+  || die "it removed the units with the policy rule still loaded"
+ok "...and so does a policy rule that is left on its own"
 
 # Unknown arguments must error, never be accepted and ignored.
 seed
