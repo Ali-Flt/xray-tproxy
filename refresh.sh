@@ -104,6 +104,10 @@ pool_size() {
   jq -r '.outbounds[]?.tag' "$CONFDIR"/50-pool-*.json 2>/dev/null | grep -c . || true
 }
 
+proxy_count() {
+  jq -r '.outbounds[]?.tag' "$CONFDIR"/*.json 2>/dev/null | grep -c '^prox' || true
+}
+
 check_exempt() {
   # A missing exemption is the silent kind of broken: the fetch is captured,
   # a dead pool blackholes it, every subscription "fails", and the pool never
@@ -241,10 +245,15 @@ fetch_pools() {
     restore_pool
   fi
   FETCHING=0
-  # What was fetched is all turned off: nothing to test or publish, no failure.
-  if (( ok > 0 && $(pool_size) == 0 )); then ALL_OFF=1; fi
+  # A pool of turned-off proxies is fine, but no proxy at all is a silent outage.
+  if (( ok > 0 && $(proxy_count) == 0 )); then
+    say "WARNING: every proxy on offer is turned off and none of your own is on - putting the previous pool back"
+    restore_pool
+  fi
   say "refreshed $ok of $n subscription(s), pool is now $(pool_size) node(s)"
   (( n > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
+  # An empty pool after this is taken as turned off, which a failed fetch is not.
+  (( ok > 0 || $(pool_size) > 0 )) || return 1
 }
 
 settle() {
@@ -262,10 +271,6 @@ settle() {
   hold
   restart_stack || return 1
   release
-  if (( ALL_OFF )); then
-    say "every subscription proxy is turned off - nothing to test or publish"
-    return 0
-  fi
   quiet_since=$RESTARTED_AT
   deadline=$(( $(date +%s) + MAX ))
   while :; do
@@ -277,6 +282,12 @@ settle() {
     fi
     hold
     before=$(pool_size)
+    # Checked on every pass: the web page can turn them off while this waits.
+    if (( before == 0 )); then
+      release
+      say "every subscription proxy is turned off - nothing to test or publish"
+      return 0
+    fi
     rc=0
     out=$(XRAY_CONFDIR="$CONFDIR" ALIVE_SINCE="$WINDOW" "$DIR/alive.sh" --prune 2>&1) || rc=$?
     after=$(pool_size)
@@ -296,6 +307,7 @@ settle() {
     if (( after < before )); then
       say "  pruned $(( before - after )), $after left - restarting"
       restart_stack || return 1
+      (( after > 0 )) || { say "every node failed. Nothing published."; return 1; }
       quiet_since=$RESTARTED_AT
       release
     elif (( now - quiet_since >= QUIET )); then
@@ -316,7 +328,7 @@ settle() {
 
 publish() {
   local tmp
-  (( ! ALL_OFF )) || return 0
+  (( $(pool_size) > 0 )) || return 0
   install -d -m 0755 "$(dirname "$OUT")"
   # Same directory as the destination, so the rename is atomic on one
   # filesystem: whatever is watching $OUT never reads a half-written list.
@@ -661,7 +673,42 @@ grep -q 'every subscription proxy is turned off' <<<"$out" || die "it did not sa
 grep -q '^systemctl restart xray.service' "$CALLS" || die "xray kept the old pool: $(cat "$CALLS")"
 cmp -s "$work/out/working.txt" "$work/out/expected" || die "the published list changed"
 ok "with every subscription proxy off a cycle restarts xray and ends cleanly"
-rm "$work/disabled.json" "$work/conf/60-manual.json"
+
+# The web page removes a pool file as you turn its last proxy off.
+stub systemctl <<EOF
+[[ "\$1" != restart ]] || rm -f "$work"/conf/50-pool-*.json
+EOF
+rm "$work/disabled.json"
+out=$(run 2>&1) || die "turning every subscription proxy off mid-cycle failed it: $out"
+grep -q 'every subscription proxy is turned off' <<<"$out" || die "it did not say why: $out"
+cmp -s "$work/out/working.txt" "$work/out/expected" || die "the published list changed"
+ok "with every subscription proxy turned off while it waits, a cycle ends cleanly"
+
+stub systemctl <<'EOF'
+echo "systemctl $*" >> "$CALLS"
+EOF
+rm -f "$work/conf"/50-pool-*.json
+out=$(CURL_ALL_FAILS=1 run 2>&1) && die "nothing answered and there was no pool, yet: $out"
+ok "a cycle where nothing answers and there is no pool to put back fails"
+
+rm "$work/conf/60-manual.json"
+printf '{"outbounds":[{"tag":"prox-test-4","protocol":"vless","settings":{"address":"d.example","port":443,"id":"u4","encryption":"none"}}]}\n' \
+  > "$work/conf/50-pool-test-01.json"
+out=$(off_cycle 1 2 3) || die "a cycle whose offered proxies are all off failed: $out"
+grep -q 'd.example' "$work/conf"/50-pool-*.json || die "xray was left with no proxy: $out"
+grep -q 'previous pool back' <<<"$out" || die "it did not say so: $out"
+ok "a refresh that would leave no proxy at all keeps the previous pool"
+
+rm "$work/disabled.json"
+cp "$work/out/working.txt" "$work/out/expected"
+stub journalctl <<'EOF'
+for n in 1 2 3; do echo "vpn xray[1]: [Warning] app/observatory/burst: error ping https://x with prox-test-$n: boom"; done
+EOF
+out=$(ALIVE_MIN=0 run 2>&1) && die "pruning every proxy was reported as success: $out"
+cmp -s "$work/out/working.txt" "$work/out/expected" || die "the published list changed"
+ok "a cycle that prunes every proxy fails and publishes nothing"
+stub journalctl </dev/null
+rm -f "$work/disabled.json" "$work/conf/60-manual.json"
 
 : > "$CALLS"
 stub systemctl <<'EOF'
@@ -717,7 +764,6 @@ exec 9>"$LOCK"
 flock -n 9 || { say "another refresh is already running - exiting"; exit 0; }
 
 FETCHING=0
-ALL_OFF=0
 WORK=$(mktemp -d); trap cleanup EXIT
 RESTARTED_AT=0
 WINDOW=

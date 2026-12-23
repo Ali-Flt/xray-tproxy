@@ -517,15 +517,12 @@ def proxies():
             "published": None if links is None else len(links)}
 
 
-def check(form, text, name, tag):
+def check(form, text, name):
     """What a link or JSON would add, before it goes into the list of changes."""
     if form not in FORMS:
         raise Refusal("Unknown request.")
     try:
         name, ob = sub2xray.new_proxy(form, text, name, "xray")
-        if not tag and any(found["tag"] == ob["tag"] for _, found, _ in
-                           sub2xray.proxy_entries(CONFDIR, DISABLED)):
-            raise Refusal("You already have a proxy named %s." % name)
     except sub2xray.Refusal as e:
         raise Refusal(str(e))
     return {"name": name, **sub2xray.describe(ob)}
@@ -573,7 +570,7 @@ def answer(request):
               "apply": {"mode": str, "add": list, "remove": list,
                         "put": list, "drop": list, "switch": list},
               "proxies": {}, "proxy": {"tag": str}, "list": {"block": bool},
-              "check": {"form": str, "text": str, "name": str, "tag": str}}
+              "check": {"form": str, "text": str, "name": str}}
     op = request.get("op") if isinstance(request, dict) else None
     shape = shapes.get(op) if isinstance(op, str) else None
     if shape is None or not shaped(request, {"op": str, **shape}):
@@ -589,7 +586,7 @@ def answer(request):
     if op == "proxy":
         return one_proxy(request["tag"])
     if op == "check":
-        return check(request["form"], request["text"], request["name"], request["tag"])
+        return check(request["form"], request["text"], request["name"])
     if op == "list":
         return working_list(request["block"])
     with open(LOCK, "w") as lock:
@@ -923,7 +920,7 @@ def selftest():
         assert ask({"op": "status"})["mode"] == "listed"
         ok("a change while off is saved and starts nothing")
 
-        # XRT-7 part 3: your own proxies, and every proxy on and off.
+        # Your own proxies, and every proxy on and off.
         off_file, own_file = box + "/etc/xray/disabled.json", confdir + "/60-manual.json"
         pool_file = confdir + "/50-pool-main-01.json"
         os.makedirs(box + "/var/lib/xray")
@@ -958,10 +955,12 @@ def selftest():
         link = "trojan://secretpw@tokyo.example:443?security=tls&sni=tokyo.example#tokyo"
 
         state(units=on_units(), loaded=True)
-        reply = ask({"op": "check", "form": "link", "name": "", "tag": "", "text": link})
+        reply = ask({"op": "check", "form": "link", "name": "", "text": link})
         assert reply == {"ok": True, "name": "tokyo", "proto": "Trojan",
                          "addr": "tokyo.example:443"}, reply
         assert not os.path.exists(own_file) and not restarted(), calls()
+        reply = ask({"op": "check", "form": "link", "name": "", "text": link.replace("#tokyo", "#my home")})
+        assert reply["name"] == "my-home", reply
         assert change(put=[put("", link)]) == {"ok": True, "restarted": True, "off": False}
         assert tags(own_file) == ["prox-manual-tokyo"] and restarted(), tags(own_file)
         assert os.stat(own_file).st_mode & 0o777 == 0o640, oct(os.stat(own_file).st_mode)
@@ -990,8 +989,6 @@ def selftest():
             assert not reply["ok"] and why in reply["error"], (bad, reply)
             assert "secretpw" not in reply["error"] and "refused-key" not in reply["error"], reply
             assert read(own_file) == before and not restarted(), (bad, calls())
-        reply = ask({"op": "check", "form": "link", "name": "tokyo", "tag": "", "text": link})
-        assert reply == {"ok": False, "error": "You already have a proxy named tokyo."}, reply
         ok("a link or JSON xray would not take, and a name in use, change nothing")
 
         ids = {name: p["id"] for name, p in listed().items()}
@@ -1039,6 +1036,15 @@ def selftest():
         assert change(drop=["prox-manual-kyoto"])["restarted"]
         assert sorted(listed()) == ["main-1", "main-2", "tokyo"], listed()
         ok("a proxy is removed, and removing one that is off restarts nothing")
+
+        assert change(put=[put("spare", link.replace("tokyo.example", "spare.example"))])["ok"]
+        reply = change(switch=[{"id": listed()["spare"]["id"], "on": False}], drop=["prox-manual-spare"])
+        assert reply["ok"] and "spare" not in listed(), reply
+        ok("a proxy switched and then removed in one batch is removed")
+
+        reply = change(put=[put("tokyo", link)], drop=["prox-manual-tokyo"])
+        assert reply["ok"] and listed()["tokyo"]["addr"] == "tokyo.example:443", reply
+        ok("a removed proxy's name is free for a new one in the same batch")
 
         state(units=on_units(), loaded=True, journal={XRAY: [["9", 6,
               "2026/12/23 14:21:10.000001 [Warning] app/observatory/burst: error ping https://x"

@@ -72,6 +72,7 @@ A proxy you turn off moves, whole, to `/etc/xray/disabled.json`, which only root
 Turned on again, it goes back at once.
 The published list still holds it until the next refresh.
 If every subscription proxy is off, a refresh tests and publishes nothing, and the published list stays as it was.
+If none of your own proxies is on and the subscriptions offer only proxies that are off, the refresh keeps the previous pool.
 
 **Failing since** means xray's own test of that proxy failed in the last hour and since xray last started.
 **No failure seen** means only that: it is not proof that the proxy answered.

@@ -1128,9 +1128,7 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
     return conf
 
 
-# ---- the routing switch and the listed sites --------------------------------
-# Shared by init, pool and the web page's helper. The last two edit
-# 10-routing.json value by value, so that hand edits stay.
+# ---- your own proxies, and the ones turned off ------------------------------
 
 def disabled_path(outdir):
     return os.path.join(os.path.dirname(os.path.abspath(outdir)), DISABLED)
@@ -1151,16 +1149,14 @@ def free_tags(prefix, taken):
 
 
 def leave_out(outbounds, disabled):
-    """A fetched pool without the proxies that are turned off.
-
-    Their tags stay reserved, so each can come back under its own name.
-    """
+    """A fetched pool without the proxies that are turned off."""
     off = {node_id(entry["outbound"]) for entry in disabled}
     kept = [ob for ob in outbounds if node_id(ob) not in off]
     return kept, len(outbounds) - len(kept)
 
 
 def retag(outbounds, pool, disabled):
+    """Number a pool again, leaving each proxy that is off its tag to come back to."""
     tags = free_tags(f"{TAG_PREFIX}-{pool}", {e["outbound"].get("tag") for e in disabled})
     for ob, tag in zip(outbounds, tags):
         ob["tag"] = tag
@@ -1338,11 +1334,6 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
         path = os.path.join(outdir, MANUAL if not origin else f"50-pool-{origin}-01.json")
         files[path] = [origin, {"outbounds": [ob]}]
 
-    for path, (origin, _) in files.items():
-        if not origin:
-            outbounds(path)[:] = [ob for ob in outbounds(path) if ob.get("tag") not in drop]
-    off = [e for e in off if e["from"] or e["outbound"]["tag"] not in drop]
-
     for change in switch:
         key, on = change["id"], change["on"]
         here = [ob for path in files for ob in outbounds(path) if is_proxy(ob)]
@@ -1364,6 +1355,12 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
                 outbounds(path)[:] = [ob for ob in outbounds(path) if ob not in moved]
                 off += [{"from": origin, "outbound": ob} for ob in moved]
 
+    # After the switches: one of them may name a proxy that is also removed.
+    for path, (origin, _) in files.items():
+        if not origin:
+            outbounds(path)[:] = [ob for ob in outbounds(path) if ob.get("tag") not in drop]
+    off = [e for e in off if e["from"] or e["outbound"]["tag"] not in drop]
+
     for item in put:
         name, ob = new_proxy(item["form"], item["text"], item["name"], xray)
         if not item["tag"]:
@@ -1371,22 +1368,13 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
                 raise Refusal(f"You already have a proxy named {name}.")
             add("", ob)
             continue
-        ob["tag"] = item["tag"]
-        for path, (origin, _) in files.items():
-            for i, old in enumerate(outbounds(path)):
-                if not origin and old.get("tag") == item["tag"]:
-                    outbounds(path)[i] = ob
-                    break
-            else:
-                continue
-            break
-        else:
-            for entry in off:
-                if not entry["from"] and entry["outbound"]["tag"] == item["tag"]:
-                    entry["outbound"] = ob
-                    break
-            else:
-                raise Refusal("The proxy you edited is no longer there.")
+        own = [o for path, (origin, _) in files.items() if not origin for o in outbounds(path)]
+        own += [e["outbound"] for e in off if not e["from"]]
+        old = next((o for o in own if o.get("tag") == item["tag"]), None)
+        if old is None:
+            raise Refusal("The proxy you edited is no longer there.")
+        old.clear()
+        old.update(ob, tag=item["tag"])
 
     for path, (_, conf) in files.items():
         write_outbounds(path, conf)
@@ -1395,6 +1383,10 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
             os.fchmod(f.fileno(), 0o600)
             f.write(json_text({"proxies": off}))
 
+
+# ---- the routing switch and the listed sites --------------------------------
+# Shared by init, pool and the web page's helper. The last two edit
+# 10-routing.json value by value, so that hand edits stay.
 
 def only(found, what):
     if len(found) != 1:

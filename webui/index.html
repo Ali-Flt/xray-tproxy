@@ -504,12 +504,13 @@ async function saveForm() {
   formError("");
   drawForm();
   const answer = await api("/api/do", {op: "check", form: form.tab, text,
-    name: $("#fname").value.trim(), tag: form.tag});
+    name: $("#fname").value.trim()});
   if (S.form !== form) return;     // cancelled meanwhile
   form.busy = false;
   drawForm();
   if (!answer.ok) return formError(answer.error);
-  if (!form.tag && d.put.some(x => x !== form.replaces && !x.tag && x.name === answer.name))
+  if (!form.tag && (d.put.some(x => x !== form.replaces && !x.tag && x.name === answer.name)
+      || S.proxies.proxies.some(p => !p.from && p.name === answer.name && !d.drop.has(p.tag))))
     return formError(`You already have a proxy named ${answer.name}.`);
   const item = {tag: form.tag, name: form.edit ? form.name : answer.name, form: form.tab, text,
     proto: answer.proto, addr: answer.addr};
