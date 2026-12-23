@@ -73,7 +73,8 @@ XRAY_CONFDIR="${XRAY_CONFDIR:-conf}"
 WG_CONF_NAME="${WG_CONF_NAME:-05-wireguard.json}"
 XRAY_CONF="${XRAY_CONF:-$XRAY_CONFDIR/$WG_CONF_NAME}"
 # The selftest must not take anything from the machine it runs on.
-WG_ENV="${WG_ENV:-/etc/xray/wg-peer.env}"
+# WG_ROOT is for the selftest.
+WG_ENV="${WG_ENV:-${WG_ROOT:-}/etc/xray/wg-peer.env}"
 if [[ "${1:-}" == selftest ]]; then
   WG_ENV=/dev/null WG_STATE="${WG_STATE:-/nonexistent}"
 elif [[ -f "$WG_ENV" ]]; then
@@ -84,7 +85,7 @@ elif [[ -f "$WG_ENV" ]]; then
   done < "$WG_ENV"
 fi
 if [[ -z "${WG_STATE:-}" ]]; then
-  WG_STATE=/etc/xray/wg-peer
+  WG_STATE="${WG_ROOT:-}/etc/xray/wg-peer"
   [[ -d $WG_STATE && -w $WG_STATE ]] || WG_STATE="$HOME/.local/share/wg-peer"
 fi
 WG_ENDPOINT="${WG_ENDPOINT:-vpn.example.com:51820}"
@@ -446,6 +447,23 @@ selftest() {
   if ( cmd_regen nosuch ) >/dev/null 2>&1; then
     echo "FAIL: regen accepted unknown peer" >&2; exit 1
   fi
+
+  # --- settings from the page's wg-peer.env, and the keys where install.sh puts them ---
+  local root="$d/root" self; self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  mkdir -p "$root/etc/xray/wg-peer" "$d/home"
+  printf 'WG_ENDPOINT=router.example:443\nWG_DNS=9.9.9.9\n' > "$root/etc/xray/wg-peer.env"
+  as_user() { env -u WG_ENV -u WG_STATE -u WG_ENDPOINT -u WG_DNS WG_ROOT="$root" HOME="$d/home" "$@"; }
+  as_user "$self" add frank >/dev/null 2>&1
+  grep -qx "Endpoint = router.example:443" "$root/etc/xray/wg-peer/peers/frank.conf" \
+    && grep -qx "DNS = 9.9.9.9" "$root/etc/xray/wg-peer/peers/frank.conf" \
+    || { echo "FAIL: wg-peer.env or /etc/xray/wg-peer was not used" >&2; exit 1; }
+  as_user WG_DNS=8.8.8.8 "$self" add grace >/dev/null 2>&1
+  grep -qx "DNS = 8.8.8.8" "$root/etc/xray/wg-peer/peers/grace.conf" \
+    || { echo "FAIL: wg-peer.env replaced a value that was given" >&2; exit 1; }
+  rm -rf "$root/etc/xray/wg-peer"
+  as_user "$self" add heidi >/dev/null 2>&1
+  [[ -f "$d/home/.local/share/wg-peer/peers/heidi.conf" ]] \
+    || { echo "FAIL: without /etc/xray/wg-peer the keys did not go to the home folder" >&2; exit 1; }
 
   rm -rf "$d"
   echo "selftest ok"

@@ -2,7 +2,7 @@
 """The one part of the web page that runs as root.
 
 xray-ui-helper.socket starts it once per request: one JSON line in, one out.
-It knows a fixed list of requests and takes no command and no path from any.
+It knows a fixed list of requests and takes no command from any. The only paths\nit takes are the geo folder and the connection log, each checked.
 
   helper.py             answer the request on stdin
   helper.py selftest    stubbed systemctl, nft, ip, ss, journalctl and xray
@@ -256,10 +256,11 @@ def listening():
     """Wait for xray to listen where the capture sends its traffic."""
     end = time.monotonic() + LISTEN_WAIT
     while time.monotonic() < end:
-        state = show(XRAY, "ActiveState")["ActiveState"]
-        if state == "failed":
+        now = show(XRAY, "ActiveState", "MainPID")
+        if now["ActiveState"] == "failed":
             break
-        if state == "active" and run("ss", "-ltnH", "sport = :" + capture_port()).stdout.strip():
+        if now["ActiveState"] == "active" and "pid=%s," % now["MainPID"] in \
+                run("ss", "-ltnpH", "sport = :" + capture_port()).stdout:
             return True
         time.sleep(0.3)
     return False
@@ -277,7 +278,7 @@ def turn_on():
     # xray's own words can quote a user ID or a key, so they are not passed on.
     if run("xray", "-test", "-confdir", CONFDIR, env=assets()).returncode:
         raise Refusal("xray refuses the configuration, so nothing was changed. "
-                      "To see why, run on the router: xray -test -confdir /etc/xray/conf")
+                      "To see why, run xray -test -confdir /etc/xray/conf on the router.")
     run("systemctl", "reset-failed", XRAY, NFT)
     schedule = remembered()
     systemctl("enable", XRAY, NFT)
@@ -340,7 +341,7 @@ def why_refused(added, env):
                     return "xray does not know the list %s." % value
                 return "xray does not accept %s." % site
     return ("xray refuses the configuration with this change. To check the one in use, "
-            "run on the router: xray -test -confdir /etc/xray/conf")
+            "run xray -test -confdir /etc/xray/conf on the router.")
 
 
 def managed():
@@ -372,6 +373,10 @@ def settings_values(request):
 
     if {"hard", "max"} & set(new) and of("hard") <= of("max"):
         raise Refusal("Stop a stuck refresh after must be longer than Give up after.")
+    # refresh.sh looks at its deadline first, so a quiet time that ends past it never publishes
+    if {"quiet", "check", "max"} & set(new) and of("quiet") + of("check") > of("max"):
+        raise Refusal("Publish after no failure for and Look for failures every must together "
+                      "be no longer than Give up after.")
     if {"tport", "pport", "vless", "ui"} & set(new):
         ports = [("tport", of("tport")), ("pport", of("pport")), ("ui", of("ui")),
                  ("vless", of("vless") and int(of("vless").rpartition(":")[2]))]
@@ -412,6 +417,7 @@ def change_copy(box, request):
                 raise ValueError
         except ValueError:
             raise Refusal("%s is not valid JSON." % item["name"])
+        settings.check_log_targets(item["name"], item["text"], read_text(os.path.join(CONFDIR, item["name"])))
         settings.put(os.path.join(conf, item["name"]), item["text"])
 
     new = settings_values(request)
@@ -631,8 +637,8 @@ def moved():
         run("systemctl", "reload", NFT)
 
 def failing():
-    """{tag: "14:21"} for each proxy that failed a test in the last hour, and
-    since xray last started: a refresh gives the tags to other proxies."""
+    """{tag: "14:21"} for each proxy that failed a test lately, and since xray
+    last started: a refresh gives the tags to other proxies."""
     x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic")
     if x["ActiveState"] != "active":
         return {}
@@ -786,9 +792,9 @@ def serve(stdin, stdout):
 
 
 STUB = """#!/usr/bin/env python3
-# Stands in for systemctl, nft, ip, ss, journalctl, xray and docker: keeps unit
-# states in a file and records every call.
-import glob, json, os, sys
+# Stands in for systemctl, nft, ip, ss, journalctl, xray, docker, wg and
+# qrencode: keeps unit states in a file and records every call.
+import base64, glob, hashlib, json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 box = os.environ["XRAY_UI_ROOT"]
 with open(box + "/calls", "a") as f:
@@ -805,7 +811,7 @@ if name == "systemctl":
     if verb == "show":
         unit, props = args[-1], args[args.index("-p") + 1].split(",")
         u = st["units"].setdefault(unit, {})
-        known = {"ActiveState": u.get("active", "inactive"),
+        known = {"ActiveState": u.get("active", "inactive"), "MainPID": "4242",
                  "UnitFileState": "enabled" if u.get("enabled") else "disabled",
                  "ActiveEnterTimestampMonotonic": "1000000", "InactiveEnterTimestampMonotonic": "1000000",
                  "Environment": "XRAY_LOCATION_ASSET=/usr/share/xray" if unit == "xray.service" else "",
@@ -845,7 +851,14 @@ elif name == "ip":
         print("100: from all fwmark 0x1 lookup 100" if args[0] == "rule" else "local default dev lo")
 elif name == "ss":
     if args[-1] == "sport = :12345":
-        print("LISTEN 0 4096 *:12345 *:*")
+        print('LISTEN 0 4096 *:12345 *:* users:(("xray",pid=4242,fd=3))')
+    elif args[-1] == "sport = :12346":         # another program has this one
+        print('LISTEN 0 128 *:12346 *:* users:(("sshd",pid=1,fd=3))')
+elif name == "wg":
+    given = os.urandom(32) if args[0] == "genkey" else hashlib.sha256(sys.stdin.buffer.read()).digest()
+    print(base64.b64encode(given).decode())
+elif name == "qrencode":
+    print("<svg/>")
 elif name == "journalctl":
     unit = args[args.index("-u") + 1]
     for i, (pid, priority, message) in enumerate(st.get("journal", {}).get(unit, [])):
@@ -878,7 +891,7 @@ def selftest():
     with tempfile.TemporaryDirectory() as box:
         for d in ("/bin", "/etc/xray/conf", "/run"):
             os.makedirs(box + d)
-        for name in ("systemctl", "nft", "ip", "ss", "journalctl", "xray", "docker"):
+        for name in ("systemctl", "nft", "ip", "ss", "journalctl", "xray", "docker", "wg", "qrencode"):
             with open(box + "/bin/" + name, "w") as f:
                 f.write(STUB)
             os.chmod(box + "/bin/" + name, 0o755)
@@ -1301,7 +1314,6 @@ def selftest():
         assert "tid" not in shown(), "Telegram settings without its config.ini"
         ok("every setting is shown with the value in effect")
 
-        assert apply_settings(limit="20", quiet="90", hard="40", every="15", geo="/usr/share/xray") != {}
         os.makedirs(box + "/usr/share/xray")
         for name in ("geoip.dat", "geosite.dat"):
             open(box + "/usr/share/xray/" + name, "w").close()
@@ -1342,14 +1354,17 @@ def selftest():
                 ("keep", "22, ssh", "not a port"), ("probe", "soon", "such as 30s"),
                 ("strat", "fastest", "Unknown request"), ("acc", "/etc/shadow", "a file in /var/log/xray"),
                 ("geo", "/etc/xray", "does not hold geoip.dat"), ("ui", "99999", "from 1 to"),
-                ("wge", "vpn.example", "a port"), ("path", "/tmp", "Unknown request")):
+                ("wge", "vpn.example", "a port"), ("path", "/tmp", "Unknown request"),
+                # bug: with these no refresh could ever publish
+                ("quiet", "1771", "no longer than Give up after"), ("max", "100", "no longer than Give up after")):
             reply = apply_settings(**{key: value})
             assert not reply["ok"] and why in reply["error"], (key, value, reply)
         assert everything() == before and not any(" restart " in c or "reload" in c for c in calls())
         ok("a value that would not work, or says more than a value, changes nothing")
 
         reply = apply_settings(pport="3128", tport="12346")
-        assert not reply["ok"] and reply["rolledBack"], reply    # this stub listens on 12345 only
+        # bug: a capture port another program listens on was reported as applied
+        assert not reply["ok"] and reply["rolledBack"], reply
         assert everything() == before, "a port xray does not come up on stayed"
         state(units=on_units(), loaded=True)
         reply = apply_settings(pport="3128", resv="10.0.0.0/8, 127.0.0.0/8", keep="22")
@@ -1471,6 +1486,22 @@ def selftest():
         assert reply["rolledBack"] and everything() == before, reply
         ok("a configuration file is edited as text, tested, and taken back when xray does not come up")
 
+        # AGENTS.md: the helper never takes a path it writes to; xray -test, run
+        # as root, opens the log files of whatever it is given
+        state(units=on_units(), loaded=True)
+        routing = text(confdir + "/10-routing.json")
+        before = everything()
+        for log in ('"log": {"access": "/etc/shadow"}', '"log": {"error": "/var/log/xray/own.log"}',
+                    '"Log": {"Access": "/etc/shadow"}', '"log": {"access": "/etc/shadow"}, "log": {}'):
+            reply = filed("10-routing.json", "{%s, %s" % (log, routing.lstrip()[1:]))
+            assert not reply["ok"] and "log.access may only be" in reply["error"], (log, reply)
+            assert everything() == before and not any(c.startswith("xray -test") for c in calls()), log
+        reply = filed("10-routing.json",
+                      '{"log": {"access": "/var/log/xray/own.log"}, %s' % routing.lstrip()[1:])
+        assert reply["ok"] and os.path.isfile(box + "/var/log/xray/own.log"), reply
+        assert filed("10-routing.json", routing)["ok"]
+        ok("a file edited as text cannot name a log file anywhere but the connection log's folder")
+
         state(units=on_units(), loaded=True)
         assert apply_settings(ui="2443", days="7", since="10")["ok"]
         ui = xray_etc + "/ui/ui.json"
@@ -1491,6 +1522,30 @@ def selftest():
         assert "Set the address" not in ask({"op": "wg", "name": "a/b", "add": True})["error"]
         assert "Set the address" in ask({"op": "wg", "name": "phone", "add": True})["error"]
         ok("a password is stored hashed; a bad certificate or device name does nothing")
+
+        # The plan: devices are added and removed on the page, and a changed
+        # address, port or DNS server reaches the files the devices are set up from.
+        state(units=on_units(), loaded=True)
+        assert apply_settings(wge="router.example:51820", wgd="1.1.1.1, 8.8.8.8")["ok"]
+        assert values("wgd") == ["1.1.1.1, 8.8.8.8"]
+        assert ask({"op": "wg", "name": "phone", "add": True})["ok"]
+        wg = confdir + "/05-wireguard.json"
+        client = xray_etc + "/wg-peer/peers/phone.conf"
+        inbound = read(wg)["inbounds"][0]
+        assert inbound["port"] == 51820 and [p["allowedIPs"] for p in inbound["settings"]["peers"]] == [
+            ["10.100.0.2/32"]]
+        assert "Endpoint = router.example:51820\n" in text(client)
+        assert "DNS = 1.1.1.1, 8.8.8.8\n" in text(client)
+        assert ask({"op": "settings"})["devices"] == [{"name": "phone", "ip": "10.100.0.2"}]
+        assert ask({"op": "qr", "name": "phone"})["svg"] == "<svg/>\n"
+        reply = apply_settings(wgp="51999", wge="home.example:51999")
+        assert reply["ok"] and reply["restarted"], reply
+        assert read(wg)["inbounds"][0]["port"] == 51999
+        assert "Endpoint = home.example:51999\n" in text(client)
+        assert "WG_PORT=51999\n" in text(xray_etc + "/wg-peer.env")
+        assert ask({"op": "wg", "name": "phone", "add": False})["ok"]
+        assert read(wg)["inbounds"][0]["settings"]["peers"] == [] and not os.path.exists(client)
+        ok("a WireGuard device is added, follows a changed address and port, and is removed")
 
     print("selftest ok")
 

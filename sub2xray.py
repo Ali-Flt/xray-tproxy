@@ -860,7 +860,7 @@ def inbounds_conf(tproxy_port, proxy_listen, proxy_port, vless, vless_id,
 
     ⚠ Logging goes to stdout, NOT to /var/log/xray/*.log. Under systemd stdout
     is journald, which is where alive.sh reads the observatory's verdicts from.
-    Point `log.access`/`log.error` at files and journalctl goes quiet, so
+    Point `log.error` at a file and journalctl gets no verdicts, so
     alive.sh reports a pool where nothing ever failed - the one state it warns
     about because it is indistinguishable from a broken grep.
     """

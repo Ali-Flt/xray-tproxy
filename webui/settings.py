@@ -82,7 +82,8 @@ FIELDS = (
     ("log", "Logging", "Log level", "", "With error or none, failing proxies cannot be found.",
      "00-inbounds.json"),
     ("acc", "Logging", "Connection log", "",
-     "none, empty for the xray log, or a file in " + ACCESS_DIR + ".", "00-inbounds.json"),
+     "none, empty for the xray log, or a file in " + ACCESS_DIR + ". A file keeps growing: "
+     "empty it with truncate -s 0, never delete it.", "00-inbounds.json"),
     ("rsec", "Services", "Restart xray after a crash in", "seconds", "", "xray drop-in"),
     ("burst", "Services", "Stop trying after", "starts", "", "xray drop-in"),
     ("within", "Services", "Counted within", "seconds", "", "xray drop-in"),
@@ -446,7 +447,7 @@ def checked(key, value):
             return value
         refuse(key, "write a name or address and a port, such as vpn.example.com:51820.")
     if key == "wgd":
-        return ", ".join(address(key, v) for v in value.split(","))
+        return ", ".join(address(key, v.strip()) for v in value.split(","))
     if key == "wgs":
         if re.fullmatch(r"((25[0-5]|2[0-4]\d|1?\d?\d)\.){2}(25[0-5]|2[0-4]\d|1?\d?\d)", value):
             return value
@@ -509,7 +510,7 @@ def set_capture(path, new, ports):
     text = read_text(path)
     if text is None:
         if {"tport", "keep", "resv"} & set(new):
-            raise Refusal("There is no capture.nft. On the router: sudo ./install.sh --force-units")
+            raise Refusal("There is no capture.nft. Run sudo ./install.sh --force-units on the router.")
         return
     values = capture_values(text)
     if "tport" in new:
@@ -530,7 +531,7 @@ def check_capture(box, path):
     conf = read_text(NFTCONF)
     real = CAPTURE[len(ROOT):]
     if conf is None or 'include "%s"' % real not in conf:
-        raise Refusal("nftables.conf is from an older install. On the router: sudo ./install.sh --force-units")
+        raise Refusal("nftables.conf is from an older install. Run sudo ./install.sh --force-units on the router.")
     put(box + "/check.nft", conf.replace('include "%s"' % real, 'include "%s"' % path))
     if run("nft", "-c", "-f", box + "/check.nft").returncode:
         raise Refusal("nft refuses these capture values, so nothing was changed.")
@@ -582,20 +583,42 @@ def set_inbounds(confdir, new, ui):
     put(path, sub2xray.json_text(conf))
 
 
+def log_targets(text):
+    """{(field, path)} of log.access and log.error in a config file, read as
+    xray reads it: keys in any case, and a repeated one adds to the earlier."""
+    try:
+        top = json.loads(text or "", object_pairs_hook=tuple)
+    except ValueError:
+        return set()
+    pairs = lambda value: value if isinstance(value, tuple) else ()
+    return {(field.casefold(), path) for key, log in pairs(top) if key.casefold() == "log"
+            for field, path in pairs(log)
+            if field.casefold() in ("access", "error") and isinstance(path, str)}
+
+
+def check_log_targets(name, text, live):
+    """xray -test runs as root and opens these files for writing."""
+    for field, path in log_targets(text) - log_targets(live):
+        if path in ("", "none") or field == "access" and re.fullmatch(ACCESS_FILE, path):
+            continue
+        raise Refusal("%s: log.access may only be empty, none or a file in %s, and log.error empty or none."
+                      % (name, ACCESS_DIR))
+
+
 def make_log(confdir):
     """The connection log's file, before xray -test: the test opens it, and one
     it made as root could not be written by the service."""
-    log = read_json(confdir + "/" + sub2xray.INBOUNDS, {}).get("log")
-    path = log.get("access") if isinstance(log, dict) else None
-    if not (isinstance(path, str) and re.fullmatch(ACCESS_FILE, path)):
-        return
-    os.makedirs(ROOT + ACCESS_DIR, exist_ok=True)   # root's, so xray cannot plant links in it
-    fd = os.open(ROOT + path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640)
-    try:
-        if not ROOT:
-            os.fchown(fd, pwd.getpwnam("xray").pw_uid, -1)
-    finally:
-        os.close(fd)
+    for file in glob.glob(confdir + "/*.json"):
+        for field, path in log_targets(read_text(file)):
+            if not (field == "access" and re.fullmatch(ACCESS_FILE, path)):
+                continue
+            os.makedirs(ROOT + ACCESS_DIR, exist_ok=True)   # root's, so xray cannot plant links in it
+            fd = os.open(ROOT + path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o640)
+            try:
+                if not ROOT:
+                    os.fchown(fd, pwd.getpwnam("xray").pw_uid, -1)
+            finally:
+                os.close(fd)
 
 
 def set_choice(confdir, new):

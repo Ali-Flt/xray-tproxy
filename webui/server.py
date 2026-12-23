@@ -150,8 +150,8 @@ def ask_helper(request):
             with s.makefile() as reply:
                 return json.loads(reply.readline())
     except (OSError, ValueError):
-        return {"ok": False, "lost": True, "error": "The helper did not answer. "
-                                      "On the router: journalctl -u 'xray-ui-helper@*'"}
+        return {"ok": False, "lost": True, "error": "The helper did not answer. To see why, "
+                                      "run journalctl -u 'xray-ui-helper@*' on the router."}
 
 
 def tls_context():
@@ -305,7 +305,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do(self, body):
         wanted = body["set"].get("ui") if body["op"] == "apply" and isinstance(body.get("set"), dict) else None
-        port = int(wanted) if isinstance(wanted, str) and wanted.isdecimal() and len(wanted) < 6 else 0
+        wanted = wanted.strip() if isinstance(wanted, str) else ""      # as the helper reads it
+        port = int(wanted) if wanted.isdecimal() and len(wanted) < 6 else 0
         opened = False
         # Listen before the helper writes it, so a port that cannot be had changes nothing.
         if 0 < port < 65536 and port not in self.server.listeners:
@@ -347,8 +348,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.fail(429, "Too many wrong tries.", wait=int(wait) + 1)
             stored = load(DIR + "/password", None)
             if not stored:
-                return self.fail(500, "No password is set. On the router: "
-                                      "sudo ./webui/server.py password")
+                return self.fail(500, "No password is set. Run "
+                                      "sudo ./webui/server.py password on the router.")
             if not (isinstance(password, str) and hmac.compare_digest(
                     scrypt(password, stored["salt"]), stored["hash"])):
                 server.throttle.wrong(address)
@@ -538,9 +539,10 @@ def selftest():
             taken.listen()
             del asked[:]
             _, _, data = call("POST", "/api/do", {"op": "apply",
-                              "set": {"ui": str(taken.getsockname()[1])}}, session)
+                              "set": {"ui": "%d " % taken.getsockname()[1]}}, session)
             assert "cannot use port" in json.loads(data)["error"] and not asked, (data, asked)
-        _, _, data = call("POST", "/api/do", {"op": "apply", "set": {"ui": str(second)}}, session)
+        # bug: a port typed with a space was saved and never opened
+        _, _, data = call("POST", "/api/do", {"op": "apply", "set": {"ui": "%d " % second}}, session)
         assert json.loads(data)["port"] == second, data
         assert answers(first) and answers(second)
         ok("a new port is served beside the old one, and one that cannot be had changes nothing")

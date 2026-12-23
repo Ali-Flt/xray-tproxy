@@ -43,7 +43,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
-- The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
+- The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs, but for the connection log, which must be a file in `/var/log/xray`. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
 - A setting ends up in a unit drop-in, `capture.nft` or an env file that root reads, so `settings.py` matches each value in full before writing it.
 - Settings the page saves for a unit go in `zz-xray-ui.conf` drop-ins, never in the unit files, which `install.sh --force-units` replaces.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
@@ -77,7 +77,7 @@ python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
 ./alive.sh selftest        # stubs journalctl
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
-python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray and docker
+python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray, docker, wg and qrencode; needs jq
 python3 webui/server.py selftest   # a local server with a stubbed helper; needs openssl
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q

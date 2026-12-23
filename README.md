@@ -75,7 +75,8 @@ Turned on again, it goes back without waiting for a refresh.
 If every subscription proxy is off, a refresh tests and publishes nothing, and the published list stays as it was.
 If none of your own proxies is on and the subscriptions offer only proxies that are off, the refresh keeps the previous pool.
 
-**Failing since** means xray's own test of that proxy failed in the last hour and since xray last started.
+**Failing since** means xray's own test of that proxy failed lately and since xray last started.
+Lately is the last 60 minutes, or what you set under Count failures over the last.
 **No failure seen** means only that: it is not proof that the proxy answered.
 
 The page refuses a link or JSON that xray does not accept, a name already in use, and turning off the last proxy.
@@ -213,9 +214,9 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
 | `/etc/xray/capture.nft` | **you**, or the web page | the ruleset's account, ports and networks |
 | `/etc/xray/wg-peer/`, `wg-peer.env` | `wg-peer` and the web page | WireGuard keys, client files and settings |
-| `/etc/xray/ui/` | `install.sh` | the web page's settings, password hash and certificate |
+| `/etc/xray/ui/` | `install.sh`, and the web page | the web page's settings, password hash and certificate |
 | `/var/lib/xray/working.txt` | `refresh.sh` | the last settled export |
-| `/var/log/xray/` | `xray` | the connection log, if you name a file there; nothing rotates it, and `uninstall.sh` leaves it |
+| `/var/log/xray/` | `xray` | the connection log, if you name a file there; nothing rotates it, so empty it with `truncate -s 0` and never delete it, or xray cannot start; `uninstall.sh` leaves it |
 
 ## Configuration
 
@@ -254,7 +255,8 @@ To turn the proxy off and keep it off, use the switch on the web page, or name a
 sudo systemctl disable --now xray-refresh.timer xray xray-nftables
 ```
 
-**Logging must stay on stdout.** Point `log.access`/`log.error` at files and journald goes quiet, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.
+**The error log must stay on stdout.** Point `log.error` at a file and journald gets no verdicts, so `alive.sh` reports a pool in which nothing has ever failed - the one outcome it cannot tell apart from a broken grep.
+The connection log, `log.access`, may go to a file.
 
 **Ports 22, 2080, 2081 and 8585 stay direct, both ways.** `KEEP_DIRECT_PORTS` in `/etc/xray/capture.nft`, or Ports and capture on the web page; after editing it, `sudo systemctl reload xray-nftables`. Whatever `prerouting` will not tproxy, `output` must not mark, or the packet is routed to `lo`, refused, and silently dropped - `git pull` over ssh timing out after two minutes is what that looks like. To put github ssh through the pool, do it in ssh, not nftables:
 
@@ -348,7 +350,8 @@ sudo xray -test -confdir /etc/xray/conf && sudo systemctl restart xray
 
 In `selective` mode an older checkout sent the listed sites of WireGuard peers out directly, and `regen` corrects that.
 From then on the rules for ads and torrents apply to peers too.
-An older checkout could also save the WireGuard server key, `~/.local/share/wg-peer/server.key`, readable by other accounts, and `regen` corrects that too.
+An older checkout could also save the WireGuard server key, `~/.local/share/wg-peer/server.key`, readable by other accounts.
+`install.sh` copies the keys to `/etc/xray/wg-peer/`, which only root reads, so delete the old folder once it says it has.
 Run `regen` the way you ran `add`, with the same `WG_ENDPOINT` and `WG_DNS`, because it writes both into the stored client files.
 Nothing changes on the devices.
 
@@ -356,6 +359,9 @@ An older checkout looked up the names of unlisted sites through the pool first, 
 Step 3 corrects that, and step 4 puts it into effect.
 To keep your own `10-routing.json`, add `"skipFallback": true` to its `dns-proxied` server instead, and restart xray.
 Do that only if that server has a `domains` list; without one, every name would be looked up directly.
+
+`init --force` writes `00-inbounds.json` and `10-routing.json` anew, so set Proxy choice, Ports and capture and Logging on the web page again.
+If you had changed the capture port, set it there again so that `capture.nft` matches.
 
 If the test fails, do not restart or reboot: the old Xray keeps running until then.
 Run step 4 again and repeat the test: step 4 now skips the links the new Xray refuses, and it keeps the old pool when no subscription answers.
