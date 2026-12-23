@@ -215,6 +215,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/wg-peer/`, `wg-peer.env` | `wg-peer` and the web page | WireGuard keys, client files and settings |
 | `/etc/xray/ui/` | `install.sh` | the web page's settings, password hash and certificate |
 | `/var/lib/xray/working.txt` | `refresh.sh` | the last settled export |
+| `/var/log/xray/` | `xray` | the connection log, if you name a file there; nothing rotates it, and `uninstall.sh` leaves it |
 
 ## Configuration
 
