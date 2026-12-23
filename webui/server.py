@@ -144,7 +144,7 @@ def ask_helper(request):
             with s.makefile() as reply:
                 return json.loads(reply.readline())
     except (OSError, ValueError):
-        return {"ok": False, "error": "The helper did not answer. "
+        return {"ok": False, "lost": True, "error": "The helper did not answer. "
                                       "On the router: journalctl -u 'xray-ui-helper@*'"}
 
 
@@ -244,7 +244,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.fail(403, "Refused: the request did not come from this page.")
         try:
             length = int(self.headers.get("Content-Length", ""))
-            body = json.loads(self.rfile.read(length)) if 0 <= length <= 4096 else None
+            body = json.loads(self.rfile.read(length)) if 0 <= length <= 16384 else None
         except ValueError:
             body = None
         if not isinstance(body, dict):
@@ -256,7 +256,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path == "/api/logout":
             self.server.sessions.end(self.token())
             return self.reply(200, {"ok": True}, extra=[("Set-Cookie", self.cookie("", 0))])
-        if self.path == "/api/do" and body.get("op") in ("on", "off", "refresh", "schedule"):
+        if self.path == "/api/do" and body.get("op") in ("on", "off", "refresh", "schedule", "apply"):
             return self.reply(200, ask_helper(body))
         self.fail(404, "Not found.")
 
@@ -408,10 +408,17 @@ def selftest():
         assert status == 200 and call("GET", "/api/status", cookie=cookie.split("; ")[0])[0] == 401
         ok("a sign-in past its days is refused, though the cookie is still sent")
 
-        server.shutdown()
-        server.server_close()
+        # bug: a change whose answer was lost was reported as refused
         stub.shutdown()
         stub.server_close()
+        os.remove(box + "/ui.json")
+        session = login("another password")[1].split("; ")[0]
+        _, _, data = call("POST", "/api/do", {"op": "apply"}, session)
+        assert json.loads(data)["lost"] is True, data
+        ok("an answer the helper never gave is marked as lost, not as a refusal")
+
+        server.shutdown()
+        server.server_close()
     print("selftest ok")
 
 

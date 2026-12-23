@@ -12,19 +12,33 @@ import glob
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import tempfile
 import time
 
+# The routing edits are sub2xray.py's, from the checkout this file is linked
+# into. No bytecode, so root leaves nothing in the checkout.
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+import sub2xray
+
 # Only the selftest sets this. systemd starts the helper with a clean environment.
 ROOT = os.environ.get("XRAY_UI_ROOT", "")
 CONFDIR = ROOT + "/etc/xray/conf"
+SUBS = ROOT + "/etc/xray/subscriptions.txt"
+CONFLOCK = ROOT + "/run/xray-conf.lock"     # shared with refresh.sh
 CAPTURE = ROOT + "/etc/xray/capture.nft"
 MEMORY = ROOT + "/etc/xray/ui/off.json"     # the schedule as it was before "off"
 LOCK = ROOT + "/run/xray-ui.lock"
 LISTEN_WAIT = 20                            # seconds xray gets to open its ports
+# What a site added on the page may look like, by its kind. ext: is left out:
+# it names a file.
+NAME = r"[a-z0-9_-]+(\.[a-z0-9_-]+)*"
+SITES = {"domain": NAME, "full": NAME, "geosite": r"[a-z0-9!@_.-]+",
+         "keyword": r"[a-z0-9_.-]+", "regexp": r"[!-~]+"}
 
 XRAY, NFT = "xray.service", "xray-nftables.service"
 TIMER, REFRESH = "xray-refresh.timer", "xray-refresh.service"
@@ -33,7 +47,7 @@ LOGS = {"xray": XRAY, "xray-nftables": NFT,
 
 
 class Refusal(Exception):
-    pass
+    rolled_back = False
 
 
 def run(*cmd, env=None):
@@ -171,6 +185,25 @@ def next_timer():
     return clock(usec // 1000000) if usec else ""
 
 
+def routing_facts():
+    """The listed sites, and what the switch cannot read."""
+    facts = {"sites": None, "dnsThrough": None, "problem": ""}
+    try:
+        with open(os.path.join(CONFDIR, sub2xray.DOMAINS)) as f:
+            facts["sites"] = list(dict.fromkeys(filter(None, map(sub2xray.matcher, f))))
+    except (OSError, ValueError):
+        pass
+    try:
+        with open(os.path.join(CONFDIR, sub2xray.ROUTING)) as f:
+            direct, _ = sub2xray.switched_rules(json.load(f))
+        facts["dnsThrough"] = "balancerTag" in direct
+    except sub2xray.Refusal as e:
+        facts["problem"] = str(e)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        facts["problem"] = "10-routing.json could not be read. sub2xray.py init writes it."
+    return facts
+
+
 def status():
     on = is_on()
     x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic", "InactiveEnterTimestampMonotonic")
@@ -226,7 +259,7 @@ def status():
             "schedule": schedule, "every": every.group(1) if every else "",
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
-            "mode": mode, "proxies": proxies}
+            "mode": mode, "proxies": proxies, **routing_facts()}
 
 
 def capture_port():
@@ -251,13 +284,17 @@ def listening():
     return False
 
 
+def assets():
+    """Where the unit's xray reads its geo lists, for a test run of our own."""
+    environment = show(XRAY, "Environment")["Environment"]
+    return dict(re.findall(r"(XRAY_LOCATION_ASSET)=(\S+)", environment))
+
+
 def turn_on():
     if not glob.glob(CONFDIR + "/*.json"):
         raise Refusal("There is no configuration yet. Run sub2xray.py init on the router first.")
-    environment = show(XRAY, "Environment")["Environment"]
-    assets = dict(re.findall(r"(XRAY_LOCATION_ASSET)=(\S+)", environment))
     # xray's own words can quote a user ID or a key, so they are not passed on.
-    if run("xray", "-test", "-confdir", CONFDIR, env=assets).returncode:
+    if run("xray", "-test", "-confdir", CONFDIR, env=assets()).returncode:
         raise Refusal("xray refuses the configuration, so nothing was changed. "
                       "To see why, run on the router: xray -test -confdir /etc/xray/conf")
     run("systemctl", "reset-failed", XRAY, NFT)
@@ -301,6 +338,91 @@ def turn_off():
         raise Refusal("The capture is not fully removed: %s. See the logs." % ", ".join(left))
 
 
+def check_site(site):
+    kind, _, value = site.partition(":") if isinstance(site, str) else ("", "", "")
+    if len(site if kind else "") > 200 or not re.fullmatch(SITES.get(kind, "(?!)"), value):
+        hint = " Write a name with other letters in its xn-- form." if kind and not str(site).isascii() else ""
+        raise Refusal("%s is not a site this page can add.%s" % (str(site)[:80], hint))
+
+
+def why_refused(added, env):
+    """xray's own words can quote a user ID or a key, so the reason is found by
+    trying each new site alone, in a configuration that holds nothing else."""
+    for site in added:
+        with tempfile.TemporaryDirectory() as box:
+            with open(box + "/probe.json", "w") as f:
+                json.dump({"outbounds": [{"tag": "direct", "protocol": "freedom"}], "routing": {
+                    "rules": [{"type": "field", "domain": [site], "outboundTag": "direct"}]}}, f)
+            if run("xray", "-test", "-confdir", box, env=env).returncode:
+                kind, _, value = site.partition(":")
+                if kind == "geosite":
+                    return "xray does not know the list %s." % value
+                return "xray does not accept %s." % site
+    return ("xray refuses the configuration with this change. To check the one in use, "
+            "run on the router: xray -test -confdir /etc/xray/conf")
+
+
+def test_copy(files, added):
+    env = assets()
+    with tempfile.TemporaryDirectory() as box:     # root's alone: it holds keys
+        for path in glob.glob(CONFDIR + "/*.json"):
+            shutil.copy(path, box)
+        for path, text in files.items():
+            with open(os.path.join(box, os.path.basename(path)), "w") as f:
+                f.write(text)
+        sub2xray.check_outbounds(box)
+        if run("xray", "-test", "-confdir", box, env=env).returncode:
+            raise Refusal(why_refused(added, env))
+
+
+def restart():
+    """Restart xray with the files as they are now; whether it listens."""
+    run("systemctl", "reset-failed", XRAY, NFT)
+    if run("systemctl", "restart", XRAY).returncode or not listening():
+        return False
+    run("systemctl", "start", NFT)
+    return True
+
+
+def apply(mode, add, remove):
+    if mode not in ("", "listed", "all") or not all(isinstance(s, str) for s in remove):
+        raise Refusal("Unknown request.")
+    for site in add:
+        check_site(site)
+    with open(CONFLOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:     # a refresh is writing the pool; the page asks again
+            return {"busy": True}
+        try:
+            files = sub2xray.routing_change(CONFDIR, SUBS, mode, add, remove)
+            if not files:
+                return {"restarted": False, "off": False}
+            test_copy(files, add)
+        except sub2xray.Refusal as e:
+            raise Refusal(str(e))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            raise Refusal("The configuration could not be read, so nothing was changed.")
+        on = is_on()
+        old = {}
+        for path in files:
+            with open(path) as f:
+                old[path] = f.read()
+        for path, text in files.items():
+            sub2xray.replace_file(path, text)
+        if not on:
+            return {"restarted": False, "off": True}
+        if restart():
+            return {"restarted": True, "off": False}
+        for path, text in old.items():
+            sub2xray.replace_file(path, text)
+        error = Refusal("xray did not start with the change, so the old settings are back" +
+                        (" and it runs again." if restart() else
+                         ". It still does not run. See its log."))
+        error.rolled_back = True
+        raise error
+
+
 def refresh():
     if not is_on():
         raise Refusal("Turn the proxy on first. A refresh would start it.")
@@ -317,7 +439,8 @@ def set_schedule(on):
 def answer(request):
     """Every request has exactly the fields named here, with exactly these types."""
     shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
-              "schedule": {"on": bool}, "log": {"unit": str}}
+              "schedule": {"on": bool}, "log": {"unit": str},
+              "apply": {"mode": str, "add": list, "remove": list}}
     op = request.get("op") if isinstance(request, dict) else None
     shape = shapes.get(op) if isinstance(op, str) else None
     if shape is None or set(request) != {"op", *shape} or any(
@@ -331,6 +454,8 @@ def answer(request):
         return {"lines": log_lines(LOGS[request["unit"]])}
     with open(LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if op == "apply":
+            return apply(request["mode"], request["add"], request["remove"])
         if op == "schedule":
             set_schedule(request["on"])
         else:
@@ -341,12 +466,12 @@ def answer(request):
 def serve(stdin, stdout):
     try:
         try:
-            request = json.loads(stdin.readline(4096))
+            request = json.loads(stdin.readline(20000))
         except ValueError:
             raise Refusal("Unknown request.")
         reply = {"ok": True, **answer(request)}
     except Refusal as e:
-        reply = {"ok": False, "error": str(e)}
+        reply = {"ok": False, "error": str(e), **({"rolledBack": True} if e.rolled_back else {})}
     stdout.write(json.dumps(reply) + "\n")
 
 
@@ -386,8 +511,11 @@ if name == "systemctl":
                 u["enabled"] = True
             if verb == "disable":
                 u["enabled"] = False
-            if verb == "start" or (verb == "enable" and "--now" in args):
-                u["active"] = "failed" if unit in st.get("broken", []) else "active"
+            if verb in ("start", "restart") or (verb == "enable" and "--now" in args):
+                # "boom" stands for a configuration that passes -test and then does not run
+                boom = unit == "xray.service" and st.get("boom") and st["boom"] in open(
+                    box + "/etc/xray/conf/10-routing.json").read()
+                u["active"] = "failed" if unit in st.get("broken", []) or boom else "active"
                 if unit == "xray.service":
                     st["loaded"] = u["active"] == "active"
             if verb == "stop" or (verb == "disable" and "--now" in args):
@@ -409,13 +537,15 @@ elif name == "journalctl":
         print(json.dumps({"__REALTIME_TIMESTAMP": str((1798000000 + i) * 10**6), "_PID": pid,
                           "PRIORITY": str(priority), "MESSAGE": message}))
 elif name == "xray":
-    sys.exit(23 if st.get("refused") else 0)
+    text = "".join(open(os.path.join(args[-1], f)).read() for f in os.listdir(args[-1])
+                   if f.endswith(".json"))
+    sys.exit(23 if st.get("refused") or "nosuchlist" in text else 0)
 """
 
 
 def selftest():
-    """The web page's on, off, schedule, refresh, status and logs, and the rule
-    that the helper takes only fixed requests."""
+    """The web page's on, off, schedule, refresh, status, logs, routing switch and
+    listed sites, and the rule that the helper takes only fixed requests."""
     here = os.path.abspath(__file__)
 
     def ok(what):
@@ -573,6 +703,79 @@ def selftest():
             ("[Warning]", True), ("[Info] ap", False)], lines
         assert "journalctl -u xray.service -n 500 -o json --no-pager" in calls(), calls()
         ok("a unit's log marks its problems and drops the second timestamp")
+
+        confdir = box + "/etc/xray/conf"
+
+        def files():
+            found = {}
+            for name in ("10-routing.json", "domains.txt"):
+                with open(os.path.join(confdir, name)) as f:
+                    found[name] = f.read()
+            return found
+
+        def change(mode="", add=(), remove=()):
+            return ask({"op": "apply", "mode": mode, "add": list(add), "remove": list(remove)})
+
+        with open(confdir + "/10-routing.json", "w") as f:
+            json.dump(sub2xray.routing_conf("3m", "selective", ["geosite:netflix"]), f)
+        with open(confdir + "/domains.txt", "w") as f:
+            f.write("# mine\ngeosite:netflix\n")
+
+        state(units=on_units(), loaded=True)
+        assert change("all", ["domain:example.org"]) == {
+            "ok": True, "restarted": True, "off": False}
+        assert [c for c in changes() if c.startswith("systemctl ")] == [
+            "systemctl reset-failed xray.service xray-nftables.service",
+            "systemctl restart xray.service", "systemctl start xray-nftables.service"], changes()
+        reply = ask({"op": "status"})
+        assert (reply["mode"], reply["dnsThrough"], reply["problem"]) == ("all", True, ""), reply
+        assert reply["sites"] == ["geosite:netflix", "domain:example.org"], reply
+        ok("a change is tested, written and xray restarted on it")
+
+        before = files()
+        reply = change(add=["geosite:nosuchlist"])
+        assert reply == {"ok": False, "error": "xray does not know the list nosuchlist."}, reply
+        assert files() == before and not any(" restart " in c for c in calls()), calls()
+        ok("a list xray does not know is named, and nothing changes")
+
+        for bad in ("example.org", "domain:a b", "domain:x.org\n{}", "ext:/etc/passwd",
+                    "domain:" + "a" * 200, 7):
+            reply = change(add=[bad])
+            assert not reply["ok"] and "not a site" in reply["error"], (bad, reply)
+            assert not calls() and files() == before, (bad, calls())
+        assert change("everything") == {"ok": False, "error": "Unknown request."}
+        ok("a value that is not a site or a position runs nothing")
+
+        state(units=on_units(), loaded=True, boom="boom.example")
+        reply = change("listed", ["domain:boom.example"])
+        assert reply == {"ok": False, "rolledBack": True, "error":
+                         "xray did not start with the change, so the old settings are back"
+                         " and it runs again."}, reply
+        assert files() == before and state()["units"][XRAY]["active"] == "active"
+        ok("a change xray does not come up with is taken back")
+
+        state(units=on_units(), loaded=True)
+        with open(box + "/run/xray-conf.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            assert change("listed") == {"ok": True, "busy": True}
+        assert files() == before and not calls(), calls()
+        ok("while a refresh writes the pool a change waits and writes nothing")
+
+        twins = confdir + "/50-pool-twin-01.json"
+        with open(twins, "w") as f:
+            json.dump({"outbounds": [{"tag": "prox-twin-1", "protocol": "freedom"}] * 2}, f)
+        reply = change("listed")
+        assert not reply["ok"] and "share the tag prox-twin-1" in reply["error"], reply
+        assert files() == before and not any(" restart " in c for c in calls()), calls()
+        os.remove(twins)
+        ok("two proxies under one tag are refused before anything is written")
+
+        state(units={})
+        assert change("listed") == {"ok": True, "restarted": False, "off": True}
+        assert files() != before and not any(" restart " in c or " start " in c
+                                             for c in calls()), calls()
+        assert ask({"op": "status"})["mode"] == "listed"
+        ok("a change while off is saved and starts nothing")
 
     print("selftest ok")
 

@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, switches what goes through the pool, edits the listed sites and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -21,13 +21,13 @@ The README is the user-facing guide. Read it before changing anything.
 | `nftables.conf` | the capture ruleset. Owns one table, `ip xray`. |
 | `capture.nft` | the values the ruleset includes. Installed once, then the user's. |
 | `webui/server.py`, `webui/index.html` | the web page. Runs as `xray-ui`, which has no rights. |
-| `webui/helper.py` | the only part of the page that runs as root, once per request. |
+| `webui/helper.py` | the only part of the page that runs as root, once per request. It imports `sub2xray.py` from the checkout for the routing edits. |
 | `systemd/xray-ui*` | the page's service, and the socket that starts the helper. |
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
 | `systemd/selftest.sh` | runs those two units in throwaway containers and checks that. |
 | `systemd/xray-refresh.{service,timer}` | runs `refresh.sh` every 30 minutes, measured from the end of the last cycle. |
-| `sub2xray.py` | builds the xray confdir from subscriptions (`init`, `pool`, `export`). |
+| `sub2xray.py` | builds the xray confdir from subscriptions (`init`, `pool`, `export`, `names`). |
 | `refresh.sh` | one refresh cycle: fetch, restart, prune until quiet, publish. |
 | `alive.sh` | reads the xray journal to find dead nodes, and prunes them with `--prune`. |
 | `wg-peer.sh` | manages a WireGuard inbound and its peers in the confdir. |
@@ -45,6 +45,9 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The helper takes only the requests it names, checks every value and never takes a command or a path. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
 - The page must not start with, stop with or depend on `xray.service`.
+- The page finds the rules it changes by their shape (`switched_rules` and `sites_rule` in `sub2xray.py`). `init` must keep writing that shape.
+- The helper and `refresh.sh` change the confdir under `/run/xray-conf.lock`. `refresh.sh` releases it while it waits.
+- While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
 - One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.

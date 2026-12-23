@@ -7,9 +7,10 @@
     xray run -confdir conf
     python3 sub2xray.py export > working.txt   # the pool, back as URIs
 
-Three commands because they have different lifecycles. `init` writes the config
-you then hand-edit and rarely touch; `pool` rewrites node files every refresh.
-Conflating them is how a subscription refresh silently reverts your routing.
+`init`, `pool` and `export` are apart because they have different lifecycles.
+`init` writes the config you then hand-edit and rarely touch; `pool` rewrites
+node files every refresh, and in 10-routing.json only the dns-nodes names, which
+`names` also brings up to date. Conflating them is how a subscription refresh silently reverts your routing.
 `export` is the way back out, and owns no state of its own: it rebuilds each
 URI from the outbound, so after `alive.sh --prune` it prints what survived.
 
@@ -35,8 +36,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
-from urllib.parse import urlparse, parse_qs, unquote, urlencode, quote
+from urllib.parse import urlparse, urlsplit, parse_qs, unquote, urlencode, quote
 
 # The seed for domains.txt, used only when that file does not exist yet.
 # The live list is the FILE, not this: edit $XRAY_CONFDIR/domains.txt and
@@ -110,6 +112,9 @@ ROUTING = "10-routing.json"      # sub2xray init
 # reset the very list it is applying. Not .json, because -confdir would then
 # try to parse it as config.
 DOMAINS = "domains.txt"          # yours to edit; seeded if missing
+# The DNS server that looks the proxies' own names up directly when everything
+# goes through the proxies; without it those lookups wait for a proxy.
+NODES = "dns-nodes"
 
 
 # What xray reads as a matcher rather than as a literal substring. An unknown
@@ -142,7 +147,7 @@ def read_domains(path):
     out, seen = [], set()
     with open(path) as f:
         for n, line in enumerate(f, 1):
-            line = re.sub(r"(^|\s)#.*", "", line).strip()
+            line = matcher(line)
             if not line:
                 continue
             if ":" in line and not line.startswith(DOMAIN_PREFIXES):
@@ -152,6 +157,11 @@ def read_domains(path):
                 seen.add(line)
                 out.append(line)
     return out
+
+
+def matcher(line):
+    """A domains.txt line without its comment."""
+    return re.sub(r"(^|\s)#.*", "", line).strip()
 
 
 def b64d(s):
@@ -899,7 +909,7 @@ def inbounds_conf(tproxy_port, proxy_listen, proxy_port, vless, vless_id,
             "inbounds": inbounds}
 
 
-def dns_conf(mode, domains):
+def dns_conf(domains):
     """Split DNS: the proxied set resolves at the exit node, the rest resolves here.
 
     A DNS server's `tag` becomes the INBOUND tag of the queries that server
@@ -909,9 +919,10 @@ def dns_conf(mode, domains):
       dns-proxied  → the balancer.
       dns-direct   → direct.
 
-    In selective mode the proxied server is scoped to the domain list, so one
-    list decides what is proxied and where its names are resolved; the two
-    cannot drift. In full mode it is unscoped, because everything is proxied.
+    The proxied server is scoped to the domain list, so one list decides what is
+    proxied and where its names are resolved; the two cannot drift. In full mode
+    the other server goes through the balancer too, so the scope stays, ready
+    for a switch back.
 
     ⚠ The rules that read these tags need `"type": "field"`. Without it the rule
     is not a field rule and never matches, which is a silent no-op: the tag
@@ -943,7 +954,7 @@ def dns_conf(mode, domains):
     AAAA half came back empty, then got retried against every server in turn.
     """
     proxied = {"address": "https://1.1.1.1/dns-query", "tag": "dns-proxied"}
-    if mode == "selective":
+    if domains:
         proxied["domains"] = domains
     return {
         "queryStrategy": "UseIPv4",
@@ -997,21 +1008,17 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
     mode="full"       everything exits through the pool; direct is the exception.
     mode="selective"  the domain list exits through the pool; direct otherwise.
 
-    One flag rather than two whole config files: they differ only in the last
-    few rules, and keeping two copies of everything else in step by hand is
-    how one of them rots.
+    The two differ only in where the dns-direct rule and the last rule point,
+    which is what the web page switches. A list that is empty, possible in full
+    mode only, gets no rule: xray refuses a rule that matches on nothing.
     """
-    proxy_rules = (
-        [{"type": "field", "network": "tcp,udp", "balancerTag": "lb"}]
-        if mode == "full" else
-        [
-            {"type": "field", "ip": ["geoip:telegram"], "balancerTag": "lb"},
-            {"type": "field", "domain": domains, "balancerTag": "lb"},
-            {"type": "field", "network": "tcp,udp", "outboundTag": "direct"},
-        ]
-    )
-    return {
-        "dns": dns_conf(mode, domains),
+    proxy_rules = [
+        {"type": "field", "ip": ["geoip:telegram"], "balancerTag": "lb"},
+        *([{"type": "field", "domain": domains, "balancerTag": "lb"}] if domains else []),
+        {"type": "field", "network": "tcp,udp", "outboundTag": "direct"},
+    ]
+    conf = {
+        "dns": dns_conf(domains),
         "outbounds": [
             # Every one of these carries the fwmark. `direct` without it is an
             # instant loop: the packet leaves, the OUTPUT chain marks it 1, and
@@ -1100,6 +1107,212 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
             ] + proxy_rules,
         },
     }
+    if mode == "full":
+        for rule in switched_rules(conf):
+            point(rule, True)
+    return conf
+
+
+# ---- the routing switch and the listed sites --------------------------------
+# Shared by init, pool and the web page's helper. The last two edit
+# 10-routing.json value by value, so that hand edits stay.
+
+def only(found, what):
+    if len(found) != 1:
+        raise Refusal(f"{ROUTING} has {'no' if not found else 'more than one'} "
+                      f"{what}, so nothing was changed.")
+    return found[0]
+
+
+def switched_rules(conf):
+    """The dns-direct rule and the tcp,udp rule, which change together."""
+    rules = conf["routing"]["rules"]
+    return (only([r for r in rules if r.get("inboundTag") in (["dns-direct"], "dns-direct")],
+                 "rule for dns-direct"),
+            only([r for r in rules if r.get("network") == "tcp,udp"
+                  and set(r) <= {"type", "network", "outboundTag", "balancerTag", "ruleTag"}],
+                 "rule for the tcp,udp network"))
+
+
+def point(rule, through_proxies):
+    rule.pop("outboundTag", None)
+    rule.pop("balancerTag", None)
+    rule.update({"balancerTag": "lb"} if through_proxies else {"outboundTag": "direct"})
+
+
+def dns_server(conf, tag):
+    return only([s for s in conf["dns"]["servers"]
+                 if isinstance(s, dict) and s.get("tag") == tag], f"DNS server {tag}")
+
+
+def sites_rule(conf):
+    return only([r for r in conf["routing"]["rules"]
+                 if r.get("balancerTag") == "lb" and "domain" in r
+                 and set(r) <= {"type", "domain", "balancerTag", "ruleTag"}],
+                "rule for the listed sites (sub2xray.py init --force writes it)")
+
+
+def set_sites(conf, sites):
+    """The listed sites' rule, and the DNS server scoped to the same list."""
+    sites_rule(conf)["domain"] = sites
+    proxied = dns_server(conf, "dns-proxied")
+    if "domains" in proxied:
+        proxied["domains"] = sites
+
+
+def set_node_names(conf, names):
+    """dns-nodes and its rule: there while everything uses the proxies, and
+    looked at first, so that no other server is asked for these names."""
+    servers, rules = conf["dns"]["servers"], conf["routing"]["rules"]
+    direct_rule, rest = switched_rules(conf)
+    servers[:] = [s for s in servers if not (isinstance(s, dict) and s.get("tag") == NODES)]
+    rules[:] = [r for r in rules if r.get("inboundTag") != [NODES]]
+    if "balancerTag" in rest and names:
+        servers.insert(0, {"address": dns_server(conf, "dns-direct")["address"], "tag": NODES,
+                           "domains": names, "skipFallback": True, "finalQuery": True})
+        rules.insert(rules.index(direct_rule) + 1,
+                     {"type": "field", "inboundTag": [NODES], "outboundTag": "direct"})
+
+
+def node_names(outdir, subs):
+    """A matcher for each host name that a proxy or a subscription lives at."""
+    hosts = set()
+    for path in glob.glob(os.path.join(outdir, "*.json")):
+        try:
+            with open(path) as f:
+                for ob in json.load(f).get("outbounds", []):
+                    if ob.get("tag", "").startswith(TAG_PREFIX):
+                        hosts.add(server_settings(ob).get("address"))
+        except (OSError, ValueError, AttributeError, TypeError, IndexError):
+            continue
+    try:
+        with open(subs) as f:
+            for line in f:
+                words = line.split()
+                if len(words) > 1 and not words[0].startswith("#"):
+                    try:
+                        hosts.add(urlsplit(words[1]).hostname)
+                    except ValueError:
+                        pass
+    except OSError:
+        pass
+    names = set()
+    for host in hosts:
+        host = str(host or "").rstrip(".").lower()
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+        except ValueError:
+            if host and host != "localhost":
+                names.add("full:" + host)
+    return sorted(names)
+
+
+def subscriptions_path(outdir):
+    return os.environ.get("REFRESH_SUBS") or os.path.join(
+        os.path.dirname(os.path.abspath(outdir)), "subscriptions.txt")
+
+
+def replace_file(path, text):
+    """Swap a file's content in one step, keeping its owner and mode."""
+    old = os.stat(path)
+    # Root writes in a folder xray owns: the name must be unguessable, or a
+    # planted symlink is followed. Not *.json, so -confdir never reads it.
+    fd, new = tempfile.mkstemp(".new", os.path.basename(path) + ".", os.path.dirname(path) or ".")
+    try:
+        with open(fd, "w") as f:
+            os.fchmod(fd, old.st_mode & 0o7777)
+            if (old.st_uid, old.st_gid) != (os.geteuid(), os.getegid()):
+                os.fchown(fd, old.st_uid, old.st_gid)
+            f.write(text)
+        os.replace(new, path)
+    except BaseException:
+        os.unlink(new)
+        raise
+
+
+def json_text(obj):
+    return json.dumps(obj, indent=2) + "\n"
+
+
+def sync_node_names(outdir, subs):
+    """Keep dns-nodes on the names that are in the pool and subscriptions now."""
+    path = os.path.join(outdir, ROUTING)
+    try:
+        with open(path) as f:
+            conf = json.load(f)
+        before = json_text(conf)
+        set_node_names(conf, node_names(outdir, subs))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        why = e if isinstance(e, Refusal) else f"{path} is not in the expected shape."
+        print(f"{NODES} not updated: {why}", file=sys.stderr)
+        return
+    if json_text(conf) != before:
+        replace_file(path, json_text(conf))
+        print(f"wrote {path} ({NODES})", file=sys.stderr)
+
+
+def routing_change(outdir, subs, mode, add, remove):
+    """The files a change from the web page would write, as {path: new text}.
+
+    mode is "listed", "all" or "" to leave the switch alone.
+    """
+    path, listing = os.path.join(outdir, ROUTING), os.path.join(outdir, DOMAINS)
+    files = {}
+    try:
+        with open(path) as f:
+            conf = json.load(f)
+        before = json_text(conf)
+        direct_rule, rest = switched_rules(conf)
+        if add or remove:
+            if not os.path.exists(listing):
+                raise Refusal(f"There is no {DOMAINS} in the confdir, so nothing was "
+                              "changed. sub2xray.py init writes it.")
+            with open(listing) as f:
+                text = f.read()
+            lines = [line for line in text.splitlines(keepends=True)
+                     if matcher(line) not in remove]
+            sites = list(dict.fromkeys(filter(None, map(matcher, lines))))
+            new = [site for site in dict.fromkeys(add) if site not in sites]
+            kept = "".join(lines)
+            if new and kept and not kept.endswith("\n"):
+                kept += "\n"
+            kept += "".join(site + "\n" for site in new)
+            sites += new
+            if not sites:
+                everything = mode == "all" or (not mode and "balancerTag" in rest)
+                raise Refusal("Keep at least one site. The list is used again when you switch back."
+                              if everything else
+                              "The domain list is empty, so nothing would use the proxies.")
+            set_sites(conf, sites)
+            if kept != text:
+                files[listing] = kept
+        if mode == "listed":
+            sites_rule(conf)    # without it only Telegram would use the proxies
+        if mode:
+            for rule in (direct_rule, rest):
+                point(rule, mode == "all")
+        set_node_names(conf, node_names(outdir, subs))
+    except Refusal:
+        raise
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise Refusal(f"{ROUTING} or {DOMAINS} could not be read, so nothing was changed.")
+    if json_text(conf) != before:
+        files[path] = json_text(conf)
+    return files
+
+
+def check_outbounds(outdir):
+    """What `xray -test` lets through: a repeated tag silently replaces a proxy,
+    and a configuration with no proxy at all passes."""
+    tags = []
+    for path in sorted(glob.glob(os.path.join(outdir, "*.json"))):
+        with open(path) as f:
+            tags += [o["tag"] for o in json.load(f).get("outbounds", []) if o.get("tag")]
+    for tag in tags:
+        if tags.count(tag) > 1:
+            raise Refusal(f"Two outbounds share the tag {tag}, so one would silently replace the other.")
+    if not any(tag.startswith(TAG_PREFIX) for tag in tags):
+        raise Refusal("No proxy would be left on, so every site that uses the proxies would stop loading.")
 
 
 # Above this many nodes the observatory's load is worth saying out loud. Not a
@@ -1277,6 +1490,8 @@ def write_scaffold(outdir, probe_interval, mode, domains, inbound, force,
             print(f"kept   {path} (--force to rewrite)", file=sys.stderr)
         else:
             write_json(path, conf)
+            if name == ROUTING:
+                sync_node_names(outdir, subscriptions_path(outdir))
 
 
 def _selftest():
@@ -1893,11 +2108,10 @@ def _selftest():
     assert rules[idx["dns-proxied"]]["balancerTag"] == "lb"
     assert rules[idx["dns-direct"]]["outboundTag"] == "direct"
 
-    # Split DNS mirrors the routing split: same list, both modes.
+    # Split DNS mirrors the routing split: the proxied server takes the list.
     sel = routing_conf("3m", "selective", DEFAULT_DOMAINS)
     full = routing_conf("3m", "full", DEFAULT_DOMAINS)
     assert sel["dns"]["servers"][0]["domains"] == DEFAULT_DOMAINS
-    assert "domains" not in full["dns"]["servers"][0]
     assert [rr for rr in sel["routing"]["rules"]
             if rr.get("domain") == DEFAULT_DOMAINS][0]["balancerTag"] == "lb"
     # Plaintext DNS cannot appear at all: an injected answer is believed and
@@ -1906,10 +2120,19 @@ def _selftest():
         for srv in conf["dns"]["servers"]:
             assert srv["address"].startswith("https://"), srv
         assert conf["dns"]["queryStrategy"] == "UseIPv4"
-    # The last rule is the catch-all, and it is the one thing the modes differ on.
-    assert sel["routing"]["rules"][-1]["outboundTag"] == "direct"
-    assert full["routing"]["rules"][-1]["balancerTag"] == "lb"
-    assert full["routing"]["rules"][-1]["network"] == "tcp,udp"
+    # "init --mode full writes the same rules as the switch": the two modes
+    # differ only in where the dns-direct rule and the tcp,udp rule point.
+    want = json.loads(json.dumps(sel))
+    for rule in want["routing"]["rules"]:
+        if rule.get("inboundTag") == ["dns-direct"] or rule.get("network") == "tcp,udp":
+            del rule["outboundTag"]
+            rule["balancerTag"] = "lb"
+    assert full == want
+    assert sum(r.get("balancerTag") == "lb" for r in full["routing"]["rules"]) == 5
+    # an empty list leaves no rule that matches on nothing
+    bare = routing_conf("3m", "full", [])
+    assert not any("domain" in r and r.get("balancerTag") for r in bare["routing"]["rules"])
+    assert "domains" not in bare["dns"]["servers"][0]
     # ---- the balancer strategy ------------------------------------------
     lp = routing_conf("3m", "full", ["x"])
     ll = routing_conf("3m", "full", ["x"], "leastLoad")
@@ -1997,6 +2220,8 @@ def _selftest():
         assert json.load(open(f"{d}/10-routing.json"))["dns"]["servers"][0]["domains"] \
             == ["domain:kept.example"]
 
+    _selftest_switch()
+
     # ---- export reads the confdir, which is what a prune leaves behind ---
     with tempfile.TemporaryDirectory() as d:
         write_pool(d, "de", [parse("vless://u1@a.com:443?security=tls&sni=a.com", "prox-de-1"),
@@ -2032,6 +2257,130 @@ def _selftest():
         assert export_uris(d, "no-such-pool") == []
 
     print("selftest ok")
+
+
+def _selftest_switch():
+    """The web page's routing switch and listed sites, as asked for: both rules
+    together, sites added and removed, both surviving a refresh."""
+    links = ("vless://u1@de1.node.example:443?security=tls&sni=de1.node.example#a\n"
+             "trojan://pw@203.0.113.7:443#b\n"
+             "ss://2022-blake3-aes-256-gcm:k@NL.node.example.:8388#c\n")
+
+    def read(d, name=ROUTING):
+        with open(os.path.join(d, name)) as f:
+            return f.read()
+
+    def tags(conf):
+        return [r.get("outboundTag", r.get("balancerTag")) for r in switched_rules(conf)]
+
+    def apply(d, subs, mode="", add=(), remove=()):
+        files = routing_change(d, subs, mode, list(add), list(remove))
+        for path, text in files.items():
+            replace_file(path, text)
+        return sorted(os.path.basename(p) for p in files)
+
+    def refused(why, call):
+        try:
+            call()
+        except Refusal as e:
+            assert why in str(e), str(e)
+        else:
+            raise AssertionError("not refused: " + why)
+
+    with tempfile.TemporaryDirectory() as box:
+        d, subs = box + "/conf", box + "/subscriptions.txt"
+        os.mkdir(d)
+        with open(subs, "w") as f:
+            f.write("# name url\nmain https://sub.example/list?token=t\n"
+                    "local http://192.168.1.5/list\n")
+        env = dict(os.environ, REFRESH_SUBS=subs, PATH="/nonexistent")
+
+        def cli(*args, stdin=None):
+            subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
+                           input=stdin, env=env, capture_output=True, text=True, check=True)
+
+        cli("init")
+        conf = json.loads(read(d))
+        assert not any(s["tag"] == NODES for s in conf["dns"]["servers"])
+        # a hand edit, which every change has to keep
+        conf["routing"]["rules"].insert(0, {"type": "field", "ip": ["198.51.100.0/24"],
+                                            "outboundTag": "direct"})
+        conf["dns"]["servers"][1]["address"] = "https://9.9.9.9/dns-query"
+        replace_file(os.path.join(d, ROUTING), json_text(conf))
+        os.chmod(os.path.join(d, ROUTING), 0o640)
+        cli("pool", "--name", "main", stdin=links)
+        assert read(d) == json_text(conf), "pool rewrote a routing file that needed nothing"
+        listed = read(d)
+
+        # bug: root's write followed a symlink planted at the temporary name
+        victim, trap = box + "/victim", os.path.join(d, ROUTING + ".new")
+        with open(victim, "w") as f:
+            f.write("untouched")
+        os.symlink(victim, trap)
+        assert apply(d, subs, "all") == [ROUTING]
+        with open(victim) as f:
+            assert f.read() == "untouched", "a planted symlink was written through"
+        assert not os.path.islink(os.path.join(d, ROUTING))
+        os.remove(trap)
+        conf = json.loads(read(d))
+        assert tags(conf) == ["lb", "lb"], tags(conf)
+        assert conf["dns"]["servers"][0] == {
+            "address": "https://9.9.9.9/dns-query", "tag": "dns-nodes",
+            "domains": ["full:de1.node.example", "full:nl.node.example", "full:sub.example"],
+            "skipFallback": True, "finalQuery": True}
+        assert {"type": "field", "inboundTag": ["dns-nodes"], "outboundTag": "direct"} \
+            in conf["routing"]["rules"]
+        assert conf["routing"]["rules"][0]["ip"] == ["198.51.100.0/24"]
+        assert os.stat(os.path.join(d, ROUTING)).st_mode & 0o777 == 0o640
+        assert not glob.glob(d + "/*.new")
+
+        cli("pool", "--name", "main",
+            stdin="vless://u2@fr.node.example:443?security=tls&sni=x.example#d\n")
+        after = json.loads(read(d))
+        assert after["dns"]["servers"][0]["domains"] == ["full:fr.node.example", "full:sub.example"]
+        assert tags(after) == ["lb", "lb"]
+
+        cli("pool", "--name", "main", stdin=links)
+        assert apply(d, subs, "listed") == [ROUTING]
+        assert read(d) == listed, "switching back did not restore the file"
+
+        listing = os.path.join(d, DOMAINS)
+        with open(listing, "w") as f:
+            f.write("# mine\ngeosite:netflix  # films\ndomain:old.example\n")
+        assert apply(d, subs, add=["domain:new.example"],
+                     remove=["domain:old.example"]) == [ROUTING, DOMAINS]
+        assert read(d, DOMAINS) == "# mine\ngeosite:netflix  # films\ndomain:new.example\n"
+        conf = json.loads(read(d))
+        sites = ["geosite:netflix", "domain:new.example"]
+        assert sites_rule(conf)["domain"] == sites
+        assert dns_server(conf, "dns-proxied")["domains"] == sites
+
+        gone = ["geosite:netflix", "domain:new.example"]
+        before = read(d), read(d, DOMAINS)
+        refused("The domain list is empty", lambda: apply(d, subs, remove=gone))
+        refused("Keep at least one site", lambda: apply(d, subs, "all", remove=gone))
+        conf = json.loads(read(d))
+        conf["routing"]["rules"] = [r for r in conf["routing"]["rules"]
+                                    if r.get("network") != "tcp,udp"]
+        replace_file(os.path.join(d, ROUTING), json_text(conf))
+        refused("has no rule for the tcp,udp network", lambda: apply(d, subs, "all"))
+        assert (read(d, DOMAINS), read(d)) == (before[1], json_text(conf))
+
+        # without a refresh, a router with its own DNS service needs the names at once
+        cli("init", "--force", "--mode", "full")
+        conf = json.loads(read(d))
+        assert conf["dns"]["servers"][0]["tag"] == NODES, "init --mode full wrote no dns-nodes"
+        conf["routing"]["rules"] = [r for r in conf["routing"]["rules"]
+                                    if not ("domain" in r and r.get("balancerTag"))]
+        replace_file(os.path.join(d, ROUTING), json_text(conf))
+        refused("rule for the listed sites", lambda: apply(d, subs, "listed"))
+
+        check_outbounds(d)
+        write_pool(d, "twin", [parse("trojan://pw@c.example:443", "prox-main-1")], 0)
+        refused("share the tag prox-main-1", lambda: check_outbounds(d))
+        for path in glob.glob(d + "/50-pool-*.json"):
+            os.remove(path)
+        refused("No proxy would be left on", lambda: check_outbounds(d))
 
 
 def _selftest_xray(xray):
@@ -2101,7 +2450,8 @@ if __name__ == "__main__":
     p_init = sub.add_parser("init", help="write inbounds + routing (once)")
     p_init.add_argument("--mode", choices=("selective", "full"), default="selective",
                         help="selective: only DOMAIN_LIST exits via the pool "
-                             "(default). full: everything does.")
+                             "(default). full: everything does; the same switch "
+                             "as on the web page.")
     p_init.add_argument("--domains", default=None, metavar="PATH",
                         help=f"matcher list, one per line (default: "
                              f"<confdir>/{DOMAINS}, seeded from the built-in "
@@ -2161,6 +2511,8 @@ if __name__ == "__main__":
                              "interval, so this is the lever that bounds that "
                              "cost at the source.")
 
+    sub.add_parser("names", help="update the dns-nodes server from the pool and "
+                                 "subscriptions")
     p_exp = sub.add_parser("export",
                            help="print the pool's nodes back as URIs, on stdout")
     p_exp.add_argument("--name", default=None, metavar="POOL",
@@ -2179,6 +2531,8 @@ if __name__ == "__main__":
         _selftest()
         if args.xray:
             _selftest_xray(args.xray)
+    elif args.cmd == "names":
+        sync_node_names(args.outdir, subscriptions_path(args.outdir))
     elif args.cmd == "export":
         # stdout is the list and stderr is the commentary, so a redirect to a
         # file gets URIs and nothing else.
@@ -2243,5 +2597,6 @@ if __name__ == "__main__":
         n = write_pool(args.outdir, args.name, outbounds, args.size)
         print(f"{len(outbounds)} nodes in pool '{args.name}' across {n} file(s)",
               file=sys.stderr)
+        sync_node_names(args.outdir, subscriptions_path(args.outdir))
         probe_load_note(args.outdir)
 
