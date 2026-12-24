@@ -21,7 +21,7 @@ RUN printf '%s\n' '#!/bin/sh' \
   'case $1 in' \
   '  tls) for a; do case $a in -file=*) printf "%s\\n" "-----BEGIN CERTIFICATE-----" AAAA "-----END CERTIFICATE-----" > "${a#*=}.crt"; : > "${a#*=}.key" ;; esac; done ;;' \
   '  -test) test ! -e /etc/xray/refused ;;' \
-  '  run) test ! -e /etc/xray/crashes && exec sleep infinity ;;' \
+  '  run) test ! -e /etc/xray/crashes && sleep infinity ;;' \
   'esac' > /usr/bin/xray && chmod +x /usr/bin/xray
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
@@ -154,9 +154,18 @@ moved() {
   updated "...and so does that of an older install after install.sh --force-units"
 }
 
+# A package update reached an older install, and xray restarted with its unit.
+replaced() {
+  up -v "$PWD:/repo:ro"; package_unit; box 'systemctl enable -q xray; systemctl start xray'
+  installed --force-units
+  box 'grep -qa -- -confdir "/proc/$(systemctl show -p MainPID --value xray)/cmdline"' ||
+    { echo "FAIL - the package's command is still running after install.sh" >&2; exit 1; }
+  expect "active, restarts 0, capture $WHOLE" "install.sh restarts an xray left on the package's command"
+}
+
 trap 'wait; docker ps -aq --filter "name=^$RUN-" | xargs -r docker rm -f >/dev/null' EXIT
 pids=() failed=0
-for c in refused crashes ends crash repaired loading packaged moved; do
+for c in refused crashes ends crash repaired loading packaged moved replaced; do
   ( trap - EXIT; BOX=$RUN-$c; "$c" ) & pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || failed=1; done

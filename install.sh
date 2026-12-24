@@ -222,6 +222,12 @@ elif compgen -G "/etc/xray/conf/*.json" >/dev/null; then
   # with the geo folder the service uses, which the page can change
   assets=$(systemctl show -p Environment xray.service | grep -o 'XRAY_LOCATION_ASSET=[^ ]*' || true)
   if env $assets xray -test -confdir /etc/xray/conf; then
+    # After a package update replaced an older install's unit, the running xray
+    # has the package's command, and enable --now would leave it running.
+    pid=$(systemctl show -p MainPID --value xray.service)
+    if [[ $pid != 0 ]] && ! grep -qa -- -confdir "/proc/$pid/cmdline"; then
+      systemctl restart xray.service
+    fi
     systemctl enable --now xray.service
     # Named although xray.service starts it too: a unit file that put() kept
     # from an older install may not, and then nothing is captured and no log
