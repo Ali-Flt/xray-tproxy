@@ -104,7 +104,13 @@ remove_files() {
   userdel xray-ui >/dev/null 2>&1 || true
 
   say "removing units and the launcher"
-  rm -f "$UNITS/xray.service" "$UNITS/xray-nftables.service" \
+  # A package's own xray.service stays. Ours is the one that runs the confdir, in
+  # /etc, or in /usr/lib after an older install.
+  local unit
+  for unit in "$DROPINS/xray.service" "$UNITS/xray.service"; do
+    ! grep -qs -- '-confdir /etc/xray/conf' "$unit" || rm -f "$unit"
+  done
+  rm -f "$UNITS/xray-nftables.service" \
         "$UNITS/xray-refresh.service" "$UNITS/xray-refresh.timer" "$LINK"
   rm -f "$ROOT/run/xray-refresh.lock" "$ROOT/run/xray-conf.lock"
   # Only the files install.sh and the page wrote: yours stay, and their folders.
@@ -168,8 +174,9 @@ seed() {
   rm -rf "$work/root"; : > "$CALLS"
   mkdir -p "$work/root/usr/lib/systemd/system" "$work/root/usr/local/bin" \
            "$work/root/etc/xray/conf" "$work/root/var/lib/xray"
-  touch "$work/root/usr/lib/systemd/system/xray.service" \
-        "$work/root/usr/lib/systemd/system/xray-nftables.service" \
+  mkdir -p "$work/root/etc/systemd/system"
+  cp "${SELF%/*}/systemd/xray.service" "$work/root/etc/systemd/system/xray.service"
+  touch "$work/root/usr/lib/systemd/system/xray-nftables.service" \
         "$work/root/usr/lib/systemd/system/xray-refresh.service" \
         "$work/root/usr/lib/systemd/system/xray-refresh.timer" \
         "$work/root/usr/local/bin/xray-refresh" \
@@ -197,10 +204,23 @@ run() { env UNINSTALL_ROOT="$work/root" "$SELF" "$@"; }
 
 seed
 out=$(run) || die "a plain uninstall exited non-zero: $out"
-[[ ! -e "$work/root/usr/lib/systemd/system/xray.service" ]] || die "xray.service survived"
+[[ ! -e "$work/root/etc/systemd/system/xray.service" ]] || die "xray.service survived"
 [[ ! -e "$work/root/usr/lib/systemd/system/xray-refresh.timer" ]] || die "the timer survived"
 [[ ! -e "$work/root/usr/local/bin/xray-refresh" ]] || die "the launcher survived"
 ok "units and the launcher are removed"
+
+# bug: an Arch package update replaced the project's unit, which was in the
+# package's place. The package's is not ours to delete; an older install's is.
+seed
+printf '[Service]\nExecStart=/usr/bin/xray run -config /etc/xray/config.json\n' \
+  > "$work/root/usr/lib/systemd/system/xray.service"
+out=$(run) || die "a plain uninstall exited non-zero: $out"
+[[ -e "$work/root/usr/lib/systemd/system/xray.service" ]] || die "the package's xray.service was deleted"
+seed
+mv "$work/root/etc/systemd/system/xray.service" "$work/root/usr/lib/systemd/system/xray.service"
+out=$(run) || die "a plain uninstall exited non-zero: $out"
+[[ ! -e "$work/root/usr/lib/systemd/system/xray.service" ]] || die "an older install's xray.service survived"
+ok "a package's xray.service stays, and an older install's goes"
 
 # bug: the confdir lock outlived an uninstall
 [[ ! -e "$work/root/run/xray-refresh.lock" && ! -e "$work/root/run/xray-conf.lock" ]] \
