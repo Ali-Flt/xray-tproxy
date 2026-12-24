@@ -32,7 +32,11 @@ docker compose up -d
 
 **Add the bot before starting it.** For a channel that means *Manage channel -> Administrators -> Add admin*, leaving "Post Messages" on: a channel accepts posts only from admins, so a bot that is merely subscribed cannot publish. A group only needs the bot as a member. The id is resolved once at startup and the container exits with the reason if it cannot be.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, keeping your confdir, the published list, the proxies you turned off, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+`install.sh` puts `xray.service` in `/etc/systemd/system/` and the other units in `/usr/lib/systemd/system/`.
+A distro package of xray, such as Arch's `xray-bin`, has its own `xray.service` in `/usr/lib` and writes it again on every update.
+The one in `/etc` wins over it, so a package update leaves this project's settings in effect.
+
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, leaving a package's own `xray.service` alone and keeping your confdir, the published list, the proxies you turned off, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -368,6 +372,8 @@ Run step 4 again and repeat the test: step 4 now skips the links the new Xray re
 An outbound you wrote by hand has to change too: `vnext` and `servers` are gone, and their fields sit directly in `settings`.
 
 Step 2 replaces `/etc/xray/nftables.conf` and the unit files, so save your own edits to them first.
+An older checkout put `xray.service` in `/usr/lib/systemd/system/`, where a package update replaces it; step 2 moves it to `/etc/systemd/system/`.
+After such an update, xray runs the package's configuration while the capture stays loaded, so run step 2 before the next one.
 It never overwrites `/etc/xray/capture.nft`; put edited ports or networks there.
 `init --force` rewrites the two scaffold files and leaves your pools and `domains.txt` alone.
 An older `init --mode full` wrote no rule for the listed sites, so the web page cannot switch back from it until you run `init --force` again.

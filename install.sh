@@ -79,7 +79,19 @@ if [[ ! -e /etc/xray/capture.nft ]]; then
   install -m 0644 capture.nft /etc/xray/capture.nft; echo "wrote  /etc/xray/capture.nft"
 fi
 put nftables.conf                 /etc/xray/nftables.conf
-put systemd/xray.service          /usr/lib/systemd/system/xray.service
+# Distro packages of xray own /usr/lib/systemd/system/xray.service and replace it
+# on every update. Theirs stays there; ours goes to /etc, which wins over it.
+XRAY_UNIT=/etc/systemd/system/xray.service
+OLD_UNIT=/usr/lib/systemd/system/xray.service
+# Ours from an earlier install: moved first, so that put() still keeps your edits.
+if grep -qs -- '-confdir /etc/xray/conf' "$OLD_UNIT"; then
+  if [[ -e $XRAY_UNIT ]]; then
+    rm "$OLD_UNIT"
+  else
+    mv "$OLD_UNIT" "$XRAY_UNIT"; echo "moved  $OLD_UNIT to $XRAY_UNIT"
+  fi
+fi
+put systemd/xray.service          "$XRAY_UNIT"
 put systemd/xray-nftables.service /usr/lib/systemd/system/xray-nftables.service
 put systemd/xray-refresh.service  /usr/lib/systemd/system/xray-refresh.service
 put systemd/xray-refresh.timer    /usr/lib/systemd/system/xray-refresh.timer
@@ -149,6 +161,8 @@ printf '[Service]\nReadWritePaths="-%s/telegram"\n' "$PWD" \
   > "/etc/systemd/system/xray-ui-helper@.service.d/zz-checkout.conf"
 
 systemctl daemon-reload
+# The link that enables it still names the older place after a move.
+! systemctl is-enabled -q xray.service || systemctl reenable -q xray.service
 
 # A ruleset that is already loaded takes up a new nftables.conf only now, and
 # the page's port has to be in it.
@@ -208,6 +222,12 @@ elif compgen -G "/etc/xray/conf/*.json" >/dev/null; then
   # with the geo folder the service uses, which the page can change
   assets=$(systemctl show -p Environment xray.service | grep -o 'XRAY_LOCATION_ASSET=[^ ]*' || true)
   if env $assets xray -test -confdir /etc/xray/conf; then
+    # After a package update replaced an older install's unit, the running xray
+    # has the package's command, and enable --now would leave it running.
+    pid=$(systemctl show -p MainPID --value xray.service)
+    if [[ $pid != 0 ]] && ! grep -qa -- -confdir "/proc/$pid/cmdline"; then
+      systemctl restart xray.service
+    fi
     systemctl enable --now xray.service
     # Named although xray.service starts it too: a unit file that put() kept
     # from an older install may not, and then nothing is captured and no log

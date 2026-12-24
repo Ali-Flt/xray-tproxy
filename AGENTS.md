@@ -45,6 +45,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
 - The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs, but for the connection log, which must be a file in `/var/log/xray`. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
 - A setting ends up in a unit drop-in, `capture.nft` or an env file that root reads, so `settings.py` matches each value in full before writing it.
+- `xray.service` is installed in `/etc/systemd/system`, because a distro package of xray replaces the one in `/usr/lib` on every update.
 - Settings the page saves for a unit go in `zz-xray-ui.conf` drop-ins, never in the unit files, which `install.sh --force-units` replaces.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
 - The page must not start with, stop with or depend on `xray.service`.
