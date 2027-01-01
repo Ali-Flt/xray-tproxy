@@ -54,6 +54,7 @@ The page can:
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
 - add your own proxies from a link or from JSON, edit and remove them
+- remove several proxies at once: the ones you select, the failing ones or all of them
 - turn any proxy off and on, your own and the subscriptions'
 - copy any one proxy as a link
 - copy the published list, as links or as one block
@@ -80,6 +81,15 @@ Turned on again, it goes back without waiting for a refresh.
 If every subscription proxy is off, a refresh tests and publishes nothing, and the published list stays as it was.
 If none of your own proxies is on and the subscriptions offer only proxies that are off, the refresh keeps the previous pool.
 
+Tick proxies, your own and the subscriptions', to remove several at once.
+**Remove failing** takes the ones marked Failing since, and **Remove all** takes every proxy.
+After **Remove all**, add another proxy before you apply, because the page never removes the last one that is on.
+The page asks once for the whole lot, then the removal waits for **Test and apply** like any other change.
+Your own proxies do not come back.
+A refresh can bring a subscription's proxy back while the subscription still offers it, even one that was off.
+To keep one out, turn it off instead.
+The published list still holds a removed one until the next refresh.
+
 **Failing since** means xray's own test of that proxy failed lately and since xray last started.
 Lately is the last 60 minutes, or what you set under Count failures over the last.
 **No failure seen** means only that: it is not proof that the proxy answered.
@@ -91,7 +101,7 @@ A proxy added as JSON may have settings that no link can hold; its row then says
 If the browser does not let the page copy, the link appears selected in the proxy's row.
 A link contains the proxy's credential, so treat it as a secret.
 
-The page refuses a link or JSON that xray does not accept, a name already in use, and turning off the last proxy.
+The page refuses a link or JSON that xray does not accept, a name already in use, and turning off or removing the last proxy that is on.
 
 ### Routing switch and listed sites
 

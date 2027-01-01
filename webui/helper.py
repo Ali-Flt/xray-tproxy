@@ -668,8 +668,8 @@ def proxies():
     failed = failing()
     try:
         entries = sub2xray.proxy_entries(CONFDIR, DISABLED)
-        found = [{"id": sub2xray.proxy_key(ob), "tag": ob["tag"], "name": sub2xray.own_name(ob["tag"]),
-                  "from": origin, "on": on, "failing": failed.get(ob["tag"], "") if on else "",
+        found = [{"id": sub2xray.proxy_key(ob), "key": sub2xray.row_key(origin, ob),
+                  "tag": ob["tag"], "name": sub2xray.own_name(ob["tag"]), "from": origin, "on": on, "failing": failed.get(ob["tag"], "") if on else "",
                   **sub2xray.describe(ob)} for origin, ob, on in entries]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         raise Refusal("The proxies could not be read. See the files in the confdir.")
@@ -1290,6 +1290,40 @@ def selftest():
         reply = change(put=[put("tokyo", link)], drop=["prox-manual-tokyo"])
         assert reply["ok"] and listed()["tokyo"]["addr"] == "tokyo.example:443", reply
         ok("a removed proxy's name is free for a new one in the same batch")
+
+        # Asked for: delete several proxies at once, the subscriptions' too.
+        ws = vless("prox-main-2", "two.example")
+        ws["streamSettings"]["network"] = "ws"
+        pool = [vless("prox-main-1", "one.example"), ws, vless("prox-main-3", "two.example"),
+                vless("prox-main-4", "four.example")]
+
+        def fetched(*outbounds):
+            with open(pool_file, "w") as f:
+                json.dump({"outbounds": outbounds}, f)
+
+        fetched(*pool)
+        assert change(put=[put("copy", json.dumps(pool[0]), "json")])["ok"]
+        assert change(switch=[{"id": listed()["main-4"]["id"], "on": False}])["ok"]
+        rows = listed()
+        assert change(drop=[rows[n]["key"] for n in ("main-1", "main-2", "main-4", "tokyo")]) == {
+            "ok": True, "restarted": True, "off": False}
+        assert sorted(listed()) == ["copy", "main-3"] and read(off_file) == {"proxies": []}, listed()
+        ok("several go at once, but not your copy of one or the same server set up another way")
+
+        fetched(dict(pool[3], tag="prox-main-1"), dict(pool[0], tag="prox-main-4"))
+        assert change(drop=[rows["main-1"]["key"], rows["main-2"]["key"]])["ok"]
+        assert [p["addr"] for p in listed().values() if p["from"]] == ["four.example:443"], listed()
+        ok("after a refresh gave its tag to another proxy, the one you chose goes")
+
+        whole = [p["key"] for p in listed().values()]
+        kept = read(own_file), read(pool_file)
+        reply = change(drop=whole)
+        assert not reply["ok"] and "No proxy would be left on" in reply["error"], reply
+        assert (read(own_file), read(pool_file)) == kept and not restarted(), calls()
+        assert change(put=[put("tokyo", link)], drop=whole)["restarted"]
+        assert list(listed()) == ["tokyo"], listed()
+        ok("removing all is refused, unless another proxy comes in the same batch")
+        fetched(vless("prox-main-1", "one.example"), vless("prox-main-2", "two.example"))
 
         assert change(put=[put("boom", link.replace("tokyo.example", "boom.example"))])["ok"]
         key = listed()["boom"]["id"]

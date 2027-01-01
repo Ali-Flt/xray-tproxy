@@ -28,9 +28,15 @@ h4{margin:0;font-size:15px;font-weight:600}
 .prx.off .n,.prx.off .a,.prx.off .t{color:var(--mut)}
 .prx .sw:disabled{opacity:.5}
 .prx .under{grid-column:2/-1;display:grid;gap:6px}
-@media (max-width:900px){
+@media (max-width:960px){
  .prx{grid-template-columns:auto minmax(0,1fr) auto}.prx .t{display:none}.prx .a,.prx .s{grid-column:2/4}.prx .e{grid-column:3;grid-row:1}
 }
+.prx .use{display:flex;align-items:center;gap:9px}
+input[type=checkbox]{flex:none;width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--px);cursor:pointer}
+.pick{display:grid;place-items:center;width:28px;height:28px;margin-inline-start:-5px;cursor:pointer}
+.bulk{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding-block:9px}
+.bulk label{display:flex;align-items:center;gap:9px;min-height:34px;font-weight:500;cursor:pointer}
+.bulk .r{margin-inline-start:auto;display:flex;gap:8px}
 .form{background:var(--s2);border:1px solid var(--ln);border-radius:6px;padding:14px;margin:4px 0 12px;display:grid;gap:10px}
 .form label{display:grid;gap:4px;font-weight:500}.form .top{margin:0}
 .sw{display:inline-flex;align-items:center;gap:9px;background:none!important;border:0;padding:2px 0;min-height:28px;text-align:start}
@@ -98,6 +104,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
  .two{grid-template-columns:minmax(0,1fr)}
  .svc{grid-template-columns:minmax(0,1fr) auto}.svc>:nth-child(2){grid-column:1}.svc>:nth-child(3){grid-column:2;grid-row:1/span 2}
  #own .e{grid-column:2/4;grid-row:auto;justify-content:flex-start;margin-inline-start:-9px}
+ .bulk{column-gap:8px}.bulk button{padding-inline:8px}
  .hd .m{display:none}
  .seg{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:1px;background:var(--ln)}.seg button{background:var(--s2)}
 }
@@ -151,6 +158,10 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
     <div id="proxies" hidden>
       <p class="m" id="pxwait">Reading the proxies.</p>
       <div id="pxbody" hidden>
+        <section class="bulk" id="pxbulk">
+          <label><input type="checkbox" id="pxall" aria-label="Select all proxies"><span></span></label>
+          <div class="r"><button type="button" data-bulk="selected">Remove selected</button><button type="button" data-bulk="failing"></button><button type="button" data-bulk="all">Remove all</button></div>
+        </section>
         <section>
           <div class="top"><h3>Your own proxies</h3><div class="r"><button type="button" class="go" id="pxnew">Add proxy</button></div></div>
           <p class="m lead">A refresh never changes or removes these, and they are not sent to Telegram.</p>
@@ -168,7 +179,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
           <div class="top" style="margin:0"><div><h3>Working list</h3><small id="pxpublished"></small></div><div class="r"><button type="button" data-copy="">Copy as links</button><button type="button" data-copy="block">Copy as one block</button></div></div>
           <textarea id="copied" readonly hidden aria-label="Working list" style="margin-top:10px"></textarea>
         </section>
-        <p><small>A subscription proxy you turn off stays off after every refresh.</small></p>
+        <p><small>After a refresh, a subscription proxy you turned off stays off. One you removed can come back.</small></p>
       </div>
     </div>
 
@@ -230,13 +241,14 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
   ["xray-refresh.timer", "xray-timer", "Starts a refresh on schedule"],
   ["xray-refresh", "xray-refresh", "Renews the subscription proxies"]];
 // What was changed on the Routing and Proxies pages and not yet applied. "switch"
-// maps a proxy's id to the wanted state, "put" holds added and edited proxies.
+// maps a proxy's id to the wanted state, "drop" a removed proxy's key to its row,
+// "put" holds added and edited proxies.
 // "set" maps a setting to its new text, "subs" a subscription's name to what it
 // should be, "files" a file's name to its new text and the version it was made from.
-const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Set(), put: [],
+const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [],
   set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
-  draft: clean(), waiting: false, attempt: 0, proxies: null, form: null,
+  draft: clean(), waiting: false, attempt: 0, proxies: null, form: null, picked: new Set(),
   settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0};
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
   "WireGuard", "Telegram", "This page", "Config files", "Fixed values"];
@@ -281,6 +293,7 @@ function signedOut() {
   closeForm();
   hideLink();
   S.draft = clean();
+  S.picked.clear();
   S.waiting = false;
   $("#app").hidden = true;
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
@@ -610,8 +623,9 @@ function pending() {
   return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "",
     add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x)),
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
-    drop: [...d.drop].filter(tag => own.some(p => p.tag === tag)),
-    // One that is not listed stays: a refresh that is writing the pool hides it for a while.
+    // One from a subscription stays without being listed: a refresh that is writing the
+    // pool hides it for a while.
+    drop: [...d.drop.values()].filter(p => p.from || own.some(x => x.key === p.key)),
     // A proxy and your own copy of it share an id, so one of them may differ.
     switch: [...d.switch].filter(([id, on]) => {
       const rows = S.proxies.proxies.filter(p => p.id === id);
@@ -662,7 +676,7 @@ function pend() {
   if (d.mode) changes.push(d.mode === "all" ? "Everything goes through the proxies" : "Only listed sites go through the proxies");
   changes.push(...d.put.map(x => (x.tag ? "Change proxy " : "Add proxy ") + x.name),
     ...d.switch.map(x => (x.on ? "Turn on " : "Turn off ") + proxyName(x.id)),
-    ...d.drop.map(tag => "Remove proxy " + S.proxies.proxies.find(p => p.tag === tag).name));
+    ...d.drop.length > 2 ? [`Remove ${d.drop.length} proxies`] : d.drop.map(p => "Remove proxy " + p.name));
   changes.push(...d.add.map(x => "Add " + x), ...d.remove.map(x => "Remove " + x),
     ...S.settings ? settingWords(settingChanges()) : []);
   $("#pend").hidden = !changes.length;
@@ -675,13 +689,15 @@ function pend() {
   $("#discard").disabled = S.busy === "apply";
 }
 
-// One row for a proxy the router has, or for one added here and not yet applied.
+// What the page lists: proxies added here and not yet applied, then the router's.
+const rows = () => S.draft.put.filter(x => !x.tag).concat(S.proxies.proxies.filter(p => !S.draft.drop.has(p.key)));
+const rowKey = p => p.key || "+" + p.name;
+const isOn = p => !p.id || (S.draft.switch.has(p.id) ? S.draft.switch.get(p.id) : p.on);
+const editOf = p => p.id && S.draft.put.find(x => x.tag === p.tag);
+const isFailing = p => p.failing && isOn(p) && !editOf(p);
+
 function proxyRow(p) {
-  const d = S.draft, name = p.name;
-  const added = !p.id, gone = !added && d.drop.has(p.tag);
-  if (gone) return null;
-  const on = added || (d.switch.has(p.id) ? d.switch.get(p.id) : p.on);
-  const edit = !added && d.put.find(x => x.tag === p.tag);
+  const name = p.name, added = !p.id, on = isOn(p), edit = editOf(p);
   const sw = el("button", {type: "button", className: "sw", disabled: added}, el("i"));
   sw.setAttribute("role", "switch");
   sw.setAttribute("aria-checked", on);
@@ -689,7 +705,7 @@ function proxyRow(p) {
   if (!added) sw.dataset.switch = p.id;
   const mark = added || edit || on !== p.on ? state({state: "idle", text: "Not applied yet"})
     : !on ? state({state: "idle", text: "Off, kept"})
-    : p.failing ? state({state: "bad", text: "Failing since " + p.failing})
+    : isFailing(p) ? state({state: "bad", text: "Failing since " + p.failing})
     : state({state: "ok", text: "No failure seen"});
   const actions = el("span", {className: "e"});
   if (!added && !edit) actions.append(button("Copy link", {link: p.id, tag: p.tag}, {className: "q", ariaLabel: "Copy link of " + name}));
@@ -699,8 +715,12 @@ function proxyRow(p) {
     b.setAttribute("aria-label", word + " " + name);
     actions.append(b);
   }
+  const pick = el("input", {type: "checkbox", checked: S.picked.has(rowKey(p))});
+  pick.dataset.pick = rowKey(p);
+  pick.setAttribute("aria-label", "Select " + name);
   const shown = edit || p;
-  return el("div", {className: "row prx" + (on ? "" : " off")}, sw, el("b", {className: "n", textContent: name}),
+  return el("div", {className: "row prx" + (on ? "" : " off")},
+    el("span", {className: "use"}, el("label", {className: "pick"}, pick), sw), el("b", {className: "n", textContent: name}),
     el("span", {className: "t", textContent: shown.proto}), el("span", {className: "a", textContent: shown.addr}),
     el("span", {className: "s"}, mark), actions);
 }
@@ -712,24 +732,66 @@ function drawProxies() {
   if (!data) return;
   const d = S.draft;
   // Rebuilt only on a change, so polling keeps keyboard focus on a switch.
-  const key = JSON.stringify([data, [...d.switch], [...d.drop], d.put]);
+  const key = JSON.stringify([data, [...d.switch], [...d.drop.keys()], d.put]);
   $("#pxnew").disabled = !!S.form;
+  drawBulk();
   if (drawProxies.key === key && $("#own").children.length) return;
   drawProxies.key = key;
-  const own = d.put.filter(x => !x.tag).concat(data.proxies.filter(p => !p.from)).map(proxyRow).filter(Boolean);
+  const own = rows().filter(p => !p.from).map(proxyRow);
   $("#own").replaceChildren(...own.length ? own : [el("p", {textContent: "None yet. Add one with a link or JSON."})]);
   $("#subs").replaceChildren(...data.subs.map(sub => {
-    const list = data.proxies.filter(p => p.from === sub);
-    const count = list.filter(p => d.switch.has(p.id) ? d.switch.get(p.id) : p.on).length;
+    const list = rows().filter(p => p.from === sub), count = list.filter(isOn).length;
+    const none = [...d.drop.values()].some(p => p.from === sub) ? "All removed, not applied yet."
+      : "Nothing yet. The next refresh fills it.";
     return el("section", {},
       el("div", {className: "top"}, el("h3", {textContent: "From " + sub}),
         el("small", {textContent: list.length ? `${count} of ${list.length} on` : ""})),
-      ...list.length ? list.map(proxyRow) : [el("p", {className: "m", textContent: "Nothing yet. The next refresh fills it."})]);
+      ...list.length ? list.map(proxyRow) : [el("p", {className: "m", textContent: none})]);
   }));
   const n = data.published;
   $("#pxpublished").textContent = n === null ? "No published list yet. A refresh writes it."
     : `${n} subscription prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
   for (const b of document.querySelectorAll("[data-copy]")) b.disabled = !n;
+}
+
+function drawBulk() {
+  const all = rows(), failing = all.filter(isFailing).length;
+  const picked = all.filter(p => S.picked.has(rowKey(p))).length;
+  $("#pxbulk").hidden = !all.length;
+  $("#pxall").checked = picked === all.length;
+  $("#pxall").indeterminate = picked > 0 && picked < all.length;
+  $("#pxbulk span").textContent = picked ? picked + " selected" : "Select all";
+  const [forPicked, forFailing, forAll] = document.querySelectorAll("[data-bulk]");
+  forPicked.hidden = !picked;
+  forFailing.hidden = !!picked || !failing;
+  forFailing.textContent = `Remove ${failing} failing`;
+  forAll.hidden = !!picked;
+}
+
+function drop(keys) {
+  const d = S.draft;
+  for (const p of rows().filter(p => keys.has(rowKey(p)))) {
+    if (p.id) d.drop.set(p.key, p);
+    d.put = d.put.filter(x => x !== p && x !== editOf(p));
+    S.picked.delete(rowKey(p));
+  }
+  if (S.form && keys.has(S.form.tag)) closeForm();
+  if (S.noteFrom !== "wait") say();
+  draw();
+}
+
+// "which" is "selected", "failing" or "all".
+function dropMany(which) {
+  const all = rows(), going = all.filter(p => which === "all" || (which === "failing" ? isFailing(p) : S.picked.has(rowKey(p))));
+  const n = going.length, subs = going.filter(p => p.from), keys = new Set(going.map(rowKey));
+  if (!n) return draw();
+  const words = [`Remove ${which !== "all" ? n + " " + which : n === 1 ? "1" : "all " + n} prox${n === 1 ? "y" : "ies"}?`];
+  if (n > subs.length) words.push(`Your own: ${n - subs.length}. These do not come back.`);
+  if (subs.length) words.push(`From subscriptions: ${subs.length}. A refresh can bring these back` +
+    (subs.some(p => !isOn(p)) ? ", also the ones you turned off" : "") + ". Turn a proxy off to keep it out.");
+  words.push(all.some(p => isOn(p) && !keys.has(rowKey(p))) ? "Nothing changes until you press Test and apply."
+    : "No proxy would be left on. Test and apply refuses that until another one is on.");
+  if (confirm(words.join("\n\n"))) drop(keys);
 }
 
 // The form to add a proxy, or to edit one of your own.
@@ -798,7 +860,7 @@ async function saveForm() {
   drawForm();
   if (!answer.ok) return formError(answer.error);
   if (!form.tag && (d.put.some(x => x !== form.replaces && !x.tag && x.name === answer.name)
-      || S.proxies.proxies.some(p => !p.from && p.name === answer.name && !d.drop.has(p.tag))))
+      || S.proxies.proxies.some(p => !p.from && p.name === answer.name && !d.drop.has(p.key))))
     return formError(`You already have a proxy named ${answer.name}.`);
   const item = {tag: form.tag, name: form.edit ? form.name : answer.name, form: form.tab, text,
     proto: answer.proto, addr: answer.addr};
@@ -940,7 +1002,7 @@ async function applyChanges() {
     change = pending();
     settings = settingChanges();
     draw();
-    answer = await api("/api/do", {op: "apply", ...change, ...settings,
+    answer = await api("/api/do", {op: "apply", ...change, ...settings, drop: change.drop.map(p => p.key),
       put: change.put.map(({tag, name, form, text}) => ({tag, name, form, text}))});
     S.busy = null;
     if (!answer.busy) break;
@@ -960,7 +1022,7 @@ async function applyChanges() {
     d.remove = d.remove.filter(x => !change.remove.includes(x));
     d.put = d.put.filter(x => !change.put.some(y => y.tag === x.tag && y.name === x.name && y.text === x.text));
     for (const {id, on} of change.switch) if (d.switch.get(id) === on) d.switch.delete(id);
-    for (const tag of change.drop) d.drop.delete(tag);
+    for (const p of change.drop) d.drop.delete(p.key);
     for (const [key, value] of Object.entries(settings.set)) if (d.set.get(key) === value) d.set.delete(key);
     for (const x of settings.subs) if (d.subs.get(x.name) === x) d.subs.delete(x.name);
     for (const name of settings.unsub) d.unsub.delete(name);
@@ -1078,20 +1140,13 @@ document.addEventListener("click", e => {
   if (b.dataset.edit) openForm(b.dataset.edit);
   if (b.dataset.link) copyLink(b);
   if (b.dataset.copy !== undefined) copyList(b.dataset.copy === "block");
-  if (b.dataset.switch || b.dataset.drop) {
-    const d = S.draft;
-    if (b.dataset.switch) {
-      const on = b.getAttribute("aria-checked") !== "true";
-      // The same proxy switched back is no change.
-      S.proxies.proxies.some(p => p.id === b.dataset.switch && p.on !== on)
-        ? d.switch.set(b.dataset.switch, on) : d.switch.delete(b.dataset.switch);
-    } else if (b.dataset.drop.startsWith("+")) {
-      d.put = d.put.filter(x => x.tag || x.name !== b.dataset.drop.slice(1));
-    } else {
-      d.drop.add(b.dataset.drop);
-      d.put = d.put.filter(x => x.tag !== b.dataset.drop);
-    }
-    if (S.form && S.form.tag === b.dataset.drop) closeForm();
+  if (b.dataset.drop) drop(new Set([b.dataset.drop]));
+  if (b.dataset.bulk) dropMany(b.dataset.bulk);
+  if (b.dataset.switch) {
+    const d = S.draft, on = b.getAttribute("aria-checked") !== "true";
+    // The same proxy switched back is no change.
+    S.proxies.proxies.some(p => p.id === b.dataset.switch && p.on !== on)
+      ? d.switch.set(b.dataset.switch, on) : d.switch.delete(b.dataset.switch);
     if (S.noteFrom !== "wait") say();
     draw();
   }
@@ -1104,6 +1159,14 @@ document.addEventListener("click", e => {
     draw();
   }
 });
+// Only the bar is drawn again, so a box keeps the keyboard focus.
+$("#pxbody").onchange = e => {
+  const boxes = [...document.querySelectorAll("[data-pick]")];
+  if (e.target.id === "pxall") for (const box of boxes) box.checked = e.target.checked;
+  else if (!e.target.dataset.pick) return;
+  S.picked = new Set(boxes.filter(box => box.checked).map(box => box.dataset.pick));
+  drawBulk();
+};
 $("#group").onchange = e => { S.group = e.target.value; S.qr = null; S.open = ""; draw(); };
 // Typed text goes into the list of changes without the pane being built again.
 function typed(e) {

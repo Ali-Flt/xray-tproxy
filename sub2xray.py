@@ -838,6 +838,14 @@ def config_id(ob):
     return json.dumps({k: v for k, v in ob.items() if k != "tag"}, sort_keys=True)
 
 
+def row_key(origin, ob):
+    """What the page removes a proxy by: your own by its tag, a subscription's by
+    its whole configuration, because a refresh gives the tags to other proxies."""
+    if not origin:
+        return ob.get("tag")
+    return f"{origin}/{hashlib.sha256(config_id(ob).encode()).hexdigest()[:16]}"
+
+
 def inbounds_conf(tproxy_port, proxy_listen, proxy_port, vless, vless_id,
                   loglevel, access_log):
     """The tproxy door, plus an ordinary proxy port for things that ask for one.
@@ -1325,7 +1333,7 @@ def write_outbounds(path, conf):
 def change_proxies(outdir, disabled, put, drop, switch, xray):
     """Edit outdir and disabled in place; the page gives it copies.
 
-    drop lists tags of your own proxies, switch lists {"id", "on"}, and put
+    drop lists what row_key gives, switch lists {"id", "on"}, and put
     lists {"tag", "name", "form", "text"}, with an empty tag for a new one.
     """
     files = {path: [origin, read_conf(path)] for origin, path in proxy_files(outdir)}
@@ -1372,9 +1380,8 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
 
     # After the switches: one of them may name a proxy that is also removed.
     for path, (origin, _) in files.items():
-        if not origin:
-            outbounds(path)[:] = [ob for ob in outbounds(path) if ob.get("tag") not in drop]
-    off = [e for e in off if e["from"] or e["outbound"]["tag"] not in drop]
+        outbounds(path)[:] = [ob for ob in outbounds(path) if row_key(origin, ob) not in drop]
+    off = [e for e in off if row_key(e["from"], e["outbound"]) not in drop]
 
     for item in put:
         name, ob = new_proxy(item["form"], item["text"], item["name"], xray)
