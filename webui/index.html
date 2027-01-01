@@ -90,7 +90,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fld{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,230px);gap:2px 18px;padding:10px 0;border-top:1px solid var(--ln);align-items:center;align-content:start}.fld:first-child{border-top:0}
 .fld>label,.fld>b{font-weight:500;overflow-wrap:anywhere}.fld .h,.fld .c{grid-column:1;color:var(--mut);font-size:12.5px;overflow-wrap:anywhere}.fld .c{font:12px/1.55 ui-monospace,monospace}.fld .v>input[inputmode=numeric]{text-align:end}
 .fld .v{grid-row:1/span 3;grid-column:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.fld .v>input,.fld .v>select{flex:1;min-width:0;width:auto}
-.fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
+.fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after,.fl.ch b::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
 .fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
 .fld .add{flex:1}#suburl{flex-grow:3}
 .fld .note{grid-column:1/-1;margin:8px 0 0}#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
@@ -100,6 +100,8 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .form>.fld{padding:10px 0}.form .fld>label{display:block}.form .v small{min-width:42px}#fragform input{text-align:end}.form>.fld:first-child{padding-top:0}.form>.fld:last-child{padding-bottom:0}
 #before>.fld{padding-bottom:0}#before .form{margin-bottom:0}
 button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min-height:28px;font-size:12.5px}
+.fl{grid-template-columns:auto minmax(0,1fr) auto}.fl b{overflow-wrap:anywhere}.fl .c{display:block;color:var(--mut);font:12px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
+.fl .sw:disabled{opacity:.5}#freesum{margin:12px 0 2px}#freesum:empty{display:none}#freemax{text-align:end}
 @media (max-width:640px){
  .set{grid-template-columns:minmax(0,1fr)}#groups{display:none}.set>select{display:block}
  .fld{grid-template-columns:minmax(0,1fr)}.fld .v{grid-column:1;grid-row:auto;margin-top:5px;justify-content:flex-start}
@@ -179,6 +181,18 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
             <div class="top"><button class="go" id="fsave">Add proxy</button><button type="button" id="fcancel">Cancel</button><button type="button" class="q" id="fex">Fill in an example</button></div>
           </form>
           <div id="own"></div>
+        </section>
+        <section id="free">
+          <div class="top"><h3>Free proxies</h3><div class="r"><button type="button" class="sw" role="switch" id="freeon" aria-checked="false"><i></i><span class="name">Use free proxies</span></button><button type="button" id="freenew">Get new ones now</button></div></div>
+          <p class="m lead">From public lists. Strangers run these servers. The ones that work are sent to Telegram, never those from Mahsa.</p>
+          <p class="m" id="freewaits" hidden><small>Turn the proxy on to get new ones.</small></p>
+          <div id="freebody" hidden>
+            <div class="fld" id="freemaxrow"><label for="freemax">Keep at most</label><div class="v"><input id="freemax" inputmode="numeric" autocomplete="off" maxlength="6"><small>in total</small></div><div class="h">Above 200 proxies in all, the tests take too long to find the best one.</div></div>
+            <div id="freelists"></div>
+            <p id="freesum"></p>
+          </div>
+          <div id="freerows"></div>
+          <button type="button" class="lk" id="freemore"></button>
         </section>
         <div id="subs"></div>
         <section>
@@ -262,11 +276,12 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
 // "put" holds added and edited proxies.
 // "set" maps a setting to its new text, "subs" a subscription's name to what it
 // should be, "files" a file's name to its new text and the version it was made from.
-const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [], fragment: {},
+// "free" holds the free lists' switch, limit and, by name, the lists' switches.
+const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [], fragment: {}, free: {},
   set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
   draft: clean(), waiting: false, attempt: 0, proxies: null, form: null, picked: new Set(),
-  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false};
+  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false, freeAll: false};
 const NUMBERS = [["length", "Length of a piece", "bytes", "Length", 1], ["pieces", "Pieces sent together", "pieces", "Pieces", 1],
   ["wait", "Wait between packets", "ms", "Wait", 0]];
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
@@ -635,7 +650,8 @@ function lastRefresh(s) {
     (s.quiet < 60 ? s.quiet + " seconds." : minutes === 1 ? "1 minute." : minutes + " minutes.");
   const l = s.last;
   if (l.result === "ok") return `The last one finished at ${l.at}` +
-    (l.kept ? ` and kept ${l.kept[0]} of ${l.kept[1]} proxies.` : ".");
+    (!l.kept ? "." : s.freeKept ? ` and kept ${l.kept[1]} proxies, ${s.freeKept} of them free.`
+      : ` and kept ${l.kept[0]} of ${l.kept[1]} proxies.`);
   if (l.result === "failed") return `The last one failed at ${l.at}. The published list stays as it was. Its log says why.`;
   if (l.result === "stopped") return `The last one was stopped at ${l.at}.`;
   return "No refresh has run yet.";
@@ -646,7 +662,7 @@ function lastRefresh(s) {
 function pending() {
   const s = S.status, d = S.draft, sites = s.sites || [], split = s.dnsThrough !== (s.mode === "all");
   const own = S.proxies ? S.proxies.proxies.filter(p => !p.from) : [];
-  return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "",
+  return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "", free: freeChanges(),
     fragment: s.fragment ? Object.fromEntries(Object.entries(d.fragment).filter(([key, value]) => value !== s.fragment[key])) : {},
     add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x)),
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
@@ -658,6 +674,31 @@ function pending() {
       const rows = S.proxies.proxies.filter(p => p.id === id);
       return !rows.length || rows.some(p => p.on !== on);
     }).map(([id, on]) => ({id, on}))};
+}
+
+// The free lists as they will be, and what of that differs from the router.
+function freeNow() {
+  const f = S.proxies.free, d = S.draft.free;
+  return {on: d.on ?? f.on, max: d.max ?? f.max,
+    lists: f.lists.map(x => ({...x, on: d.lists?.[x.name] ?? x.on}))};
+}
+
+function freeChanges() {
+  const f = S.proxies?.free, change = {};
+  if (!f) return change;
+  const now = freeNow(), lists = now.lists.filter((x, i) => x.on !== f.lists[i].on);
+  if (now.on !== f.on) change.on = now.on;
+  if (now.max !== f.max) change.max = now.max;
+  if (lists.length) change.lists = Object.fromEntries(lists.map(x => [x.name, x.on]));
+  return change;
+}
+
+function freeRefusal(change) {
+  if (!Object.keys(change).length) return "";
+  const now = freeNow();
+  if ("max" in change && !(/^\d{1,6}$/.test(change.max) && +change.max >= 1 && +change.max <= 100000))
+    return "Write the number of free proxies to keep, from 1 to 100000.";
+  return now.on && !now.lists.some(x => x.on) ? "Turn on at least one free list, or turn free proxies off." : "";
 }
 
 const names = {};   // by id, for a switch whose proxy is out of the list for a while
@@ -742,6 +783,9 @@ function pend() {
   if (d.mode) changes.push(d.mode === "all" ? "Everything goes through the proxies" : "Only listed sites go through the proxies");
   if ("on" in d.fragment) changes.push("Fragmentation " + (d.fragment.on ? "on" : "off"));
   for (const [key, , , word] of NUMBERS) if (key in d.fragment) changes.push(`${word} ${d.fragment[key] || "empty"}`);
+  if ("on" in d.free) changes.push("Free proxies " + (d.free.on ? "on" : "off"));
+  if ("max" in d.free) changes.push("Keep at most " + (d.free.max || "empty"));
+  if (d.free.lists) changes.push("Free lists: " + (freeNow().lists.filter(x => x.on).map(x => x.name).join(", ") || "none"));
   changes.push(...d.put.map(x => (x.tag ? "Change proxy " : "Add proxy ") + x.name),
     ...d.switch.map(x => (x.on ? "Turn on " : "Turn off ") + proxyName(x.id)),
     ...d.drop.length > 2 ? [`Remove ${d.drop.length} proxies`] : d.drop.map(p => "Remove proxy " + p.name));
@@ -750,7 +794,7 @@ function pend() {
   $("#pend").hidden = !changes.length;
   if (!changes.length) return;
   const n = changes.length;
-  const no = refusal(d.fragment);
+  const no = refusal(d.fragment) || freeRefusal(d.free);
   $("#pend p").replaceChildren(el("b", {textContent: `${n} change${n > 1 ? "s" : ""} not applied.`}),
     " " + (no || changes.slice(0, 2).join(". ") + (n > 2 ? `, and ${n - 2} more` : "") + "."));
   $("#apply").disabled = !!S.busy || S.waiting || !!no;
@@ -800,8 +844,9 @@ function drawProxies() {
   $("#pxbody").hidden = !data;
   if (!data) return;
   const d = S.draft;
+  drawFreeControls();
   // Rebuilt only on a change, so polling keeps keyboard focus on a switch.
-  const key = JSON.stringify([data, [...d.switch], [...d.drop.keys()], d.put]);
+  const key = JSON.stringify([data, [...d.switch], [...d.drop.keys()], d.put, d.free, S.freeAll, S.status.running]);
   $("#pxnew").disabled = !!S.form;
   drawBulk();
   if (drawProxies.key === key && $("#own").children.length) return;
@@ -817,10 +862,55 @@ function drawProxies() {
         el("small", {textContent: list.length ? `${count} of ${list.length} on` : ""})),
       ...list.length ? list.map(proxyRow) : [el("p", {className: "m", textContent: none})]);
   }));
+  drawFreeLists();
   const n = data.published;
   $("#pxpublished").textContent = n === null ? "No published list yet. A refresh writes it."
-    : `${n} subscription prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
+    : data.free.on ? `${n} prox${n === 1 ? "y" : "ies"} passed the last refresh, without Mahsa's.`
+    : `${n} prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
   for (const b of document.querySelectorAll("[data-copy]")) b.disabled = !n;
+}
+
+function drawFreeControls() {
+  const now = freeNow(), change = freeChanges(), s = S.status;
+  $("#freeon").setAttribute("aria-checked", now.on);
+  $("#freeon").classList.toggle("ch", "on" in change);
+  $("#freebody").hidden = !now.on;
+  $("#freemaxrow").classList.toggle("ch", "max" in change);
+  if ($("#freemax") !== document.activeElement) $("#freemax").value = now.max;
+  // A refresh reads what is applied, so it waits for the changes here.
+  $("#freenew").disabled = !s.on || s.running || !!S.busy || !S.proxies.free.on ||
+    !S.proxies.free.lists.some(x => x.on) || !!Object.keys(change).length;
+  $("#freewaits").hidden = s.on || !S.proxies.free.on;
+}
+
+const freeNames = () => new Set(S.proxies.free.lists.filter(x => !x.taken).map(x => x.name));
+
+function where(url) {
+  const found = url.match(/^https?:\/\/raw\.githubusercontent\.com\/([^/]+\/[^/]+)\//);
+  return found ? found[1] : url.replace(/^https?:\/\//, "").split("/")[0];
+}
+
+function drawFreeLists() {
+  const f = S.proxies.free;
+  $("#freelists").replaceChildren(...freeNow().lists.map((x, i) => {
+    const sw = el("button", {type: "button", className: "sw", disabled: x.taken, ariaLabel: "Use " + x.name}, el("i"));
+    sw.setAttribute("role", "switch");
+    sw.setAttribute("aria-checked", x.on);
+    sw.dataset.list = x.name;
+    const what = el("div", {}, el("b", {textContent: x.name}), el("span", {className: "c", textContent: where(x.url)}));
+    if (x.taken) what.append(el("small", {textContent: "Already one of your subscriptions."}));
+    return el("div", {className: "row fl" + (x.on !== f.lists[i].on ? " ch" : "")}, sw, what,
+      el("small", {textContent: x.offered == null ? "" : x.offered.toLocaleString("en") + " on offer"}));
+  }));
+  const names = freeNames(), list = rows().filter(p => names.has(p.from));
+  const sum = !f.on ? "" : S.status.running ? "A refresh is testing them."
+    : f.answered != null ? `${f.answered} of ${f.tried} answered at ${f.at}`
+    : f.tried ? "The last refresh did not finish testing them."
+    : f.lists.some(x => x.on) ? "None yet. Press Get new ones now." : "";
+  $("#freesum").replaceChildren(f.answered != null && !S.status.running && f.on ? el("b", {textContent: sum}) : sum);
+  $("#freerows").replaceChildren(...list.slice(0, S.freeAll ? list.length : 3).map(proxyRow));
+  $("#freemore").hidden = list.length <= 3;
+  $("#freemore").textContent = S.freeAll ? "Show fewer" : `And ${list.length - 3} more.`;
 }
 
 function drawBulk() {
@@ -856,7 +946,7 @@ function dropMany(which) {
   if (!n) return draw();
   const words = [`Remove ${which !== "all" ? n + " " + which : n === 1 ? "1" : "all " + n} prox${n === 1 ? "y" : "ies"}?`];
   if (n > subs.length) words.push(`Your own: ${n - subs.length}. These do not come back.`);
-  if (subs.length) words.push(`From subscriptions: ${subs.length}. A refresh can bring these back` +
+  if (subs.length) words.push(`From subscriptions or free lists: ${subs.length}. A refresh can bring these back` +
     (subs.some(p => !isOn(p)) ? ", also the ones you turned off" : "") + ". Turn a proxy off to keep it out.");
   words.push(all.some(p => isOn(p) && !keys.has(rowKey(p))) ? "Nothing changes until you press Test and apply."
     : "No proxy would be left on. Test and apply refuses that until another one is on.");
@@ -1090,6 +1180,9 @@ async function applyChanges() {
     const d = S.draft;
     if (d.mode === change.mode) d.mode = "";
     for (const [key, value] of Object.entries(change.fragment)) if (d.fragment[key] === value) delete d.fragment[key];
+    for (const key of ["on", "max"]) if (d.free[key] === change.free[key]) delete d.free[key];
+    for (const [name, on] of Object.entries(change.free.lists || {})) if (d.free.lists?.[name] === on) delete d.free.lists[name];
+    if (d.free.lists && !Object.keys(d.free.lists).length) delete d.free.lists;
     d.add = d.add.filter(x => !change.add.includes(x));
     d.remove = d.remove.filter(x => !change.remove.includes(x));
     d.put = d.put.filter(x => !change.put.some(y => y.tag === x.tag && y.name === x.name && y.text === x.text));
@@ -1124,7 +1217,8 @@ async function applyChanges() {
     else say(`${answer.error} ${running ? "xray keeps running with the old settings." : "The old settings stay."}`, true, "", "Refused, nothing changed.");
   } else {
     const more = (settings.subs.length || settings.unsub.length ? " The next refresh uses the changed subscriptions." : "") +
-      (answer.note ? " " + answer.note : "");
+      (answer.note ? " " + answer.note : "") +
+      (change.free.on || Object.values(change.free.lists || {}).includes(true) || change.free.max ? " The next refresh fills the free proxies." : "");
     if (answer.off) say("The test passed. It takes effect when you turn the proxy on." + more, false, "", "Saved.");
     else say((answer.restarted ? "The test passed, xray restarted and is running." : "xray did not have to restart.") + more, false, "", "Applied.");
     if (answer.port) movePage(location.protocol, answer.port, "The page moves to port " + answer.port + ".");
@@ -1234,6 +1328,19 @@ document.addEventListener("click", e => {
     draw();
   }
   if (b.id === "nums") { S.nums = !S.nums; draw(); }
+  if (b.id === "freemore") { S.freeAll = !S.freeAll; draw(); }
+  if (b.id === "freenew") act({op: "refresh"}, "Getting new ones. Those that still answer stay.").then(loadProxies);
+  if (b.id === "freeon" || b.dataset.list !== undefined) {
+    const d = S.draft.free, on = b.getAttribute("aria-checked") !== "true";
+    if (b.id === "freeon") on === S.proxies.free.on ? delete d.on : d.on = on;
+    else {
+      const name = b.dataset.list, lists = {...d.lists};
+      on === S.proxies.free.lists.find(x => x.name === name).on ? delete lists[name] : lists[name] = on;
+      Object.keys(lists).length ? d.lists = lists : delete d.lists;
+    }
+    if (S.noteFrom !== "wait") say();
+    draw();
+  }
   if (b.id === "frag") {
     S.draft.fragment.on = b.getAttribute("aria-checked") !== "true";
     if (S.noteFrom !== "wait") say();
@@ -1250,11 +1357,21 @@ document.addEventListener("click", e => {
 });
 // Only the bar is drawn again, so a box keeps the keyboard focus.
 $("#pxbody").onchange = e => {
-  const boxes = [...document.querySelectorAll("[data-pick]")];
-  if (e.target.id === "pxall") for (const box of boxes) box.checked = e.target.checked;
-  else if (!e.target.dataset.pick) return;
-  S.picked = new Set(boxes.filter(box => box.checked).map(box => box.dataset.pick));
+  const box = e.target;
+  if (box.id === "pxall") {
+    // Also the free proxies that are folded away.
+    S.picked = new Set(box.checked ? rows().map(rowKey) : []);
+    for (const one of document.querySelectorAll("[data-pick]")) one.checked = box.checked;
+    drawProxies.key = "";
+  } else if (box.dataset.pick) box.checked ? S.picked.add(box.dataset.pick) : S.picked.delete(box.dataset.pick);
+  else return;
   drawBulk();
+};
+$("#freemax").oninput = e => {
+  const value = e.target.value.trim();
+  value === S.proxies.free.max ? delete S.draft.free.max : S.draft.free.max = value;
+  if (S.noteFrom !== "wait") say();
+  draw();
 };
 $("#group").onchange = e => { S.group = e.target.value; S.qr = null; S.open = ""; draw(); };
 // Typed text goes into the list of changes without the pane being built again.

@@ -22,6 +22,11 @@
 #      a proxy turned off on the web page stays off: `pool` leaves it out)
 #   4. export the survivors to $REFRESH_OUT, atomically
 #
+# A third word "free" on a line of $REFRESH_SUBS marks a free list. With
+# REFRESH_FREE=on, step 1 keeps the free proxies already in the pool and fills
+# up with new ones, picked at random, to REFRESH_FREE_LIMIT in all. A config
+# from a Mahsa list is never published.
+#
 # Nothing is published unless step 3 settles. A list we already know is full of
 # dead nodes is worse than yesterday's list, so a cycle that never goes quiet
 # leaves $REFRESH_OUT alone and exits non-zero, where the timer or cron will
@@ -36,6 +41,8 @@
 #   REFRESH_FETCH_USER=xray   whose uid the ruleset exempts from capture
 #   REFRESH_LIMIT=150     nodes kept per subscription
 #   REFRESH_SIZE=50       nodes per pool file
+#   REFRESH_FREE=off      on uses the free lists
+#   REFRESH_FREE_LIMIT=60   free proxies in all, over all free lists
 #   XRAY_CONFDIR=/etc/xray/conf
 #   ALIVE_MIN=1           passed through to alive.sh; it refuses to leave fewer
 #
@@ -59,7 +66,8 @@
 #   released while it waits. The web page's helper takes it for a change.
 #
 # ⚠ Every cycle starts from an EMPTY pool: the existing 50-pool-*.json are set
-#   aside before the first fetch, so a cycle keeps only what it fetched itself.
+#   aside before the first fetch, so a cycle keeps only what it fetched itself,
+#   but for the free proxies it takes back from there.
 #   `pool` rewrites no pool but the one it is named for, so a subscription
 #   dropped from $SUBS, renamed, or simply not answering would otherwise leave
 #   its nodes on disk for ever, re-probed every interval with no source left to
@@ -88,6 +96,8 @@ EVERY="${REFRESH_EVERY:-30}"
 MAX="${REFRESH_MAX:-1800}"
 LIMIT="${REFRESH_LIMIT:-150}"
 SIZE="${REFRESH_SIZE:-50}"
+FREE="${REFRESH_FREE:-off}"
+FREE_LIMIT="${REFRESH_FREE_LIMIT:-60}"
 CURL_TIMEOUT="${REFRESH_CURL_TIMEOUT:-60}"
 FETCH_USER="${REFRESH_FETCH_USER:-xray}"
 LOCK="${REFRESH_LOCK:-/run/xray-refresh.lock}"
@@ -198,11 +208,13 @@ cleanup() {
 
 fetch_pools() {
   [[ -r "$SUBS" ]] || { say "no subscription list at $SUBS"; return 1; }
-  local name url tmp n=0 ok=0 saved="$WORK/prev"
+  local name url kind tmp said n=0 ok=0 asked=0 limit=0 got=() saved="$WORK/prev"
+  [[ "$FREE" != on ]] || limit=$FREE_LIMIT
   # ⚠ The cycle starts from an empty pool. `pool` rewrites no other pool than
   # the one it was named for, so without this a subscription dropped from $SUBS,
   # renamed, or one that stops answering leaves its nodes on disk permanently -
-  # probed every interval, with nothing upstream left to vouch for them.
+  # probed every interval, with nothing upstream left to vouch for them. Free
+  # proxies are the exception: `sub2xray.py free` takes them back from $saved.
   #
   # Set ASIDE, not deleted. A confdir whose balancer selects tags that no
   # longer exist does not load, so if not one subscription answers, restoring
@@ -212,10 +224,20 @@ fetch_pools() {
   cp -p "$CONFDIR"/50-pool-*.json "$saved"/ 2>/dev/null || true
   FETCHING=1
   rm -f "$CONFDIR"/50-pool-*.json
-  while read -r name url _; do
+  while read -r name url kind _; do
     [[ -n "${name:-}" && "${name:0:1}" != "#" ]] || continue
     if [[ -z "${url:-}" ]]; then
       say "  $SUBS: '$name' has no url - skipped"; continue
+    fi
+    if [[ "${kind:-}" == free ]]; then
+      (( limit > 0 )) || continue
+      asked=$((asked + 1)); tmp="$WORK/free-$asked"
+      if fetch_one "$url" "$tmp" </dev/null && [[ -s "$tmp" ]]; then
+        got+=(--got "$name" "$tmp")
+      else
+        say "  $name: no answer - its free proxies that still answer stay"
+      fi
+      continue
     fi
     n=$((n + 1))
     tmp="$WORK/sub-$name"
@@ -226,6 +248,7 @@ fetch_pools() {
       say "  $name: fetch failed - its nodes are dropped for this cycle"; continue
     fi
     [[ -s "$tmp" ]] || { say "  $name: empty response - its nodes are dropped for this cycle"; continue; }
+    got+=(--got "$name" "$tmp")
     if "$DIR/sub2xray.py" --outdir "$CONFDIR" pool \
          --name "$name" --limit "$LIMIT" --size "$SIZE" "$tmp"; then
       ok=$((ok + 1))
@@ -233,7 +256,7 @@ fetch_pools() {
       say "  $name: no usable nodes - its nodes are dropped for this cycle"
     fi
   done < "$SUBS"
-  if (( ok == 0 )); then
+  if (( ok == 0 && (n > 0 || asked == 0) )); then
     # Not fatal, and never left empty: yesterday's pool is still worth pruning
     # and publishing, and a whole-list failure is nearly always the uplink
     # rather than every subscription host dying at once. This covers an empty
@@ -244,14 +267,21 @@ fetch_pools() {
     fi
     restore_pool
   fi
+  # Always run: it also notes which configs must not be published.
+  if ! said=$("$DIR/sub2xray.py" --outdir "$CONFDIR" free --subs "$SUBS" \
+       --prev "$saved" --limit "$limit" --size "$SIZE" "${got[@]}"); then
+    say "WARNING: the free lists failed - putting the previous pool back"
+    restore_pool
+  fi
   FETCHING=0
   # A pool of turned-off proxies is fine, but no proxy at all is a silent outage.
-  if (( ok > 0 && $(proxy_count) == 0 )); then
-    say "WARNING: every proxy on offer is turned off and none of your own is on - putting the previous pool back"
+  if (( ok + asked > 0 && $(proxy_count) == 0 )); then
+    say "WARNING: no proxy on offer is on and none of your own is - putting the previous pool back"
     restore_pool
   fi
   say "refreshed $ok of $n subscription(s), pool is now $(pool_size) node(s)"
-  (( n > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
+  [[ -z "$said" ]] || say "$said"
+  (( n + asked > 0 )) || { say "$SUBS lists no subscriptions"; return 1; }
   # Nothing fetched and no pool left must fail, or settle reads it as all turned off.
   (( ok > 0 || $(pool_size) > 0 )) || return 1
 }
@@ -742,6 +772,49 @@ grep -q 'pruned 1, 2 left' <<<"$out" || die "the early failure was missed, or an
 grep -q 'b.example' "$work/out/working.txt" && die "the node that failed early was published"
 ok "a failure logged before the restart returns is pruned, one from the old process is not"
 
+# Free lists: a third word on a line. Off until REFRESH_FREE=on; then a list that
+# does not answer stops nothing, and no config of Mahsa's is published.
+stub xray <<'EOF'
+exit 0
+EOF
+stub systemctl </dev/null
+stub journalctl </dev/null
+stub curl <<'EOF'
+echo "curl ${!#}" >> "$CALLS"
+[[ -z "${CURL_ALL_FAILS:-}" ]] || exit 7
+link() { echo "vless://u@$1:443?security=tls&sni=$1"; }
+case "${!#}" in
+  *mahsanet*) link mahsa.example ;;
+  *wide*) link w1.example; link w2.example ;;
+  *gone*) exit 22 ;;
+  *) link a.example ;;
+esac
+EOF
+printf '%s\n' 'test https://example.invalid/sub.txt' 'wide https://wide.invalid/list free' \
+  'mahsa https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt free' \
+  'gone https://gone.invalid/list free' > "$work/subs.txt"
+rm -f "$work/conf"/50-pool-*.json
+: > "$CALLS"
+out=$(run 2>&1) || die "a cycle with free lists off failed: $out"
+grep -qE 'wide|mahsanet|gone' "$CALLS" && die "a free list was fetched while free lists are off"
+[[ $(cat "$work/out/working.txt") == *a.example* ]] || die "the subscription was not published"
+ok "free lists are left alone until REFRESH_FREE=on"
+
+out=$(REFRESH_FREE=on run 2>&1) || die "a cycle with free lists failed: $out"
+grep -q 'free: kept 0 that answered, added 3 new, 3 in total' <<<"$out" || die "not filled: $out"
+grep -q 'gone: no answer' <<<"$out" || die "the dead list was not named: $out"
+for host in a w1 w2; do
+  grep -q "$host.example" "$work/out/working.txt" || die "$host.example was not published: $out"
+done
+grep -q 'mahsa.example' "$work/conf"/50-pool-mahsa-*.json || die "Mahsa's proxy is not in the pool"
+grep -q 'mahsa.example' "$work/out/working.txt" && die "a config from Mahsa was published"
+ok "free lists fill the pool, a dead one stops nothing, and Mahsa's configs are not published"
+
+out=$(REFRESH_FREE=on CURL_ALL_FAILS=1 run 2>&1) || die "a cycle where nothing answers failed: $out"
+grep -q 'free: kept 3 that answered, added 0 new, 3 in total' <<<"$out" || die "survivors were lost: $out"
+grep -q 'mahsa.example' "$work/out/working.txt" && die "a config from Mahsa was published"
+ok "free proxies that still answer stay when no list answers"
+
 echo "selftest ok"
 }
 
@@ -774,4 +847,5 @@ hold
 fetch_pools
 release
 settle
+"$DIR/sub2xray.py" --outdir "$CONFDIR" free --settled
 publish

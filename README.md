@@ -55,6 +55,7 @@ The page can:
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
 - add your own proxies from a link or from JSON, edit and remove them
+- take free proxies from public lists
 - remove several proxies at once: the ones you select, the failing ones or all of them
 - turn any proxy off and on, your own and the subscriptions'
 - copy any one proxy as a link
@@ -105,6 +106,30 @@ If the browser does not let the page copy, the link appears selected in the prox
 A link contains the proxy's credential, so treat it as a secret.
 
 The page refuses a link or JSON that xray does not accept, a name already in use, and turning off or removing the last proxy that is on.
+
+### Free proxies
+
+Free proxies come from public lists, and strangers run their servers.
+The owner of a server sees your address and the name of every site that goes through it, and can change a page that does not use HTTPS.
+Every switch under **Free proxies** on the Proxies page is off until you turn it on.
+
+Turn on **Use free proxies** and at least one list, press **Test and apply**, then **Get new ones now**.
+**Keep at most** is one limit for all the lists together, 60 at first, shared evenly between the lists that are on.
+**Get new ones now** runs a refresh, and so does the schedule.
+A refresh keeps the free proxies that still answer and fills the room left with new ones, picked at random.
+It never takes one configuration twice, nor one that a subscription or your own proxies have.
+A list that does not answer, or answers with something else, stops nothing.
+Turning a list off, or all of them, removes its proxies from the pool when you apply.
+
+The lists that come with the page are in [`subscriptions.txt.example`](subscriptions.txt.example).
+`mahsa` stands for the lists that [MahsaFreeConfig](https://github.com/mahsanet/MahsaFreeConfig) publishes for MahsaNG.
+A free list of your own is a line `<name> <url> free` in `subscriptions.txt`.
+A list whose name one of your subscriptions has already is not used.
+
+Free proxies that pass a refresh are published with your own subscriptions', so Telegram gets them.
+A configuration from a `mahsanet` address is never published, not even when another list offers the same server and credential, then or later.
+`/etc/xray/free.json` records which those are.
+Nothing is fetched from MahsaNG's server, and no key or ID of its app is used.
 
 ### Routing switch and listed sites
 
@@ -242,10 +267,10 @@ The page cannot see files under `/home`, `/root` or `/tmp`.
 
 Every 30 minutes, measured from when the last cycle **finished**:
 
-1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, or the cycle is stopped while it fetches, the previous pool is put back rather than left empty
+1. set the old pool files aside, then fetch each subscription as the `xray` user, so the fetch is not captured and cannot be blackholed by the dead pool it is replacing. A failed fetch is retried through the proxy, then drops that subscription's nodes for the cycle. **Each cycle keeps only what it fetched itself**, so a subscription you remove from `subscriptions.txt` stops costing probe budget; if *nothing* answers, or the cycle is stopped while it fetches, the previous pool is put back rather than left empty. [Free lists](#free-proxies) are the exception: their proxies that still answer stay
 2. `xray -test`, then restart `xray` and `xray-nftables`. If the test fails, nothing is restarted or published, and the log names the command that shows why. Xray's own error stays out of the log, because it can quote a user ID or a key. If xray does not start again, nothing is published either
 3. every 30s, `alive.sh --prune`; if it deleted anything, restart and reset the clock. Settled when nothing has failed for 5 minutes and xray is still running
-4. export the survivors to `/var/lib/xray/working.txt`
+4. export the survivors to `/var/lib/xray/working.txt`, without [any from Mahsa](#free-proxies)
 
 Nothing is published unless step 3 settles - a list already known to be dead is worse than yesterday's. A cycle that never goes quiet, or ends with xray not running, exits non-zero and leaves the file alone.
 
@@ -279,9 +304,10 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/50-pool-<name>-NN.json` | `sub2xray pool`, and the web page | one subscription's outbounds, chunked |
 | `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
 | `/etc/xray/disabled.json` | the web page | the proxies you turned off |
+| `/etc/xray/free.json` | `sub2xray free`, for `refresh.sh` | what the free lists offered and answered, and what is never published |
 | `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
-| `/etc/xray/subscriptions.txt` | **you**, or the web page | `<pool-name> <url>` per line |
+| `/etc/xray/subscriptions.txt` | **you**, or the web page | `<pool-name> <url>` per line, with a third word `free` for a free list |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
 | `/etc/xray/capture.nft` | **you**, or the web page | the ruleset's account, ports and networks |
 | `/etc/xray/wg-peer/`, `wg-peer.env` | `wg-peer` and the web page | WireGuard keys, client files and settings |
@@ -302,7 +328,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `--loglevel` | `warning` | `error` and `none` leave `alive.sh` nothing to read; `debug` adds proof of life |
 | `--access-log` | `none` | not affected by `--loglevel`; unset means stdout, which journald keeps |
 
-`refresh.sh --help` lists its environment: `REFRESH_QUIET`, `REFRESH_EVERY`, `REFRESH_MAX`, `REFRESH_LIMIT`, `REFRESH_SIZE`, `REFRESH_FETCH_USER`, `REFRESH_OUT`, `ALIVE_MIN`.
+`refresh.sh --help` lists its environment: `REFRESH_QUIET`, `REFRESH_EVERY`, `REFRESH_MAX`, `REFRESH_LIMIT`, `REFRESH_SIZE`, `REFRESH_FREE`, `REFRESH_FREE_LIMIT`, `REFRESH_FETCH_USER`, `REFRESH_OUT`, `ALIVE_MIN`.
 
 ## Gotchas
 
@@ -355,7 +381,7 @@ The web page and every refresh keep that edit; `init --force` does not.
 
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
-**Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` lists more sources, with the overlap between them measured.
+**Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` names public lists, and some that only duplicate them.
 
 **`pool` leaves out the proxies turned off on the web page.** `--disabled` names the file; by default it is `disabled.json` beside the confdir.
 
