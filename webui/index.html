@@ -866,7 +866,7 @@ function drawProxies() {
   const n = data.published;
   $("#pxpublished").textContent = n === null ? "No published list yet. A refresh writes it."
     : data.free.on ? `${n} prox${n === 1 ? "y" : "ies"} passed the last refresh, without Mahsa's.`
-    : `${n} subscription prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
+    : `${n} prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
   for (const b of document.querySelectorAll("[data-copy]")) b.disabled = !n;
 }
 
@@ -946,7 +946,7 @@ function dropMany(which) {
   if (!n) return draw();
   const words = [`Remove ${which !== "all" ? n + " " + which : n === 1 ? "1" : "all " + n} prox${n === 1 ? "y" : "ies"}?`];
   if (n > subs.length) words.push(`Your own: ${n - subs.length}. These do not come back.`);
-  if (subs.length) words.push(`From subscriptions: ${subs.length}. A refresh can bring these back` +
+  if (subs.length) words.push(`From subscriptions or free lists: ${subs.length}. A refresh can bring these back` +
     (subs.some(p => !isOn(p)) ? ", also the ones you turned off" : "") + ". Turn a proxy off to keep it out.");
   words.push(all.some(p => isOn(p) && !keys.has(rowKey(p))) ? "Nothing changes until you press Test and apply."
     : "No proxy would be left on. Test and apply refuses that until another one is on.");
