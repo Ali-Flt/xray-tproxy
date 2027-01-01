@@ -242,7 +242,8 @@ How it is connected:
 - `xray-psiphon` runs the client on a tun device, `psiphon0`. Its account has no rights and may open connections to this host only, so its one way out is xray.
 - `xray-psiphon-net` makes the device and a route that only what is bound to it uses. While Psiphon is on, `xray` requires it.
 - `/etc/xray/chain.json` records `"after": "psiphon"`. The rules in `10-routing.json` that sent to the balancer `lb` send to the outbound `after` instead, which is bound to the device.
-- The client reaches the proxies at the inbound `after-in`, on `127.0.0.1:2084`, and a rule above every other gives that to `lb`. `20-chain.json` holds this inbound, the outbound, and the inbounds on `127.0.0.1:2083` and `127.0.0.1:2085` through which the page tests the link, as for [WARP](#warp).
+- The client reaches the proxies at the inbound `after-in`, on `127.0.0.1:2084`, and a rule above every rule for sites gives that to `lb`. `20-chain.json` holds this inbound, the outbound, and the inbounds on `127.0.0.1:2083` and `127.0.0.1:2085` through which the page tests the link, as for [WARP](#warp).
+
 WARP can stand before the proxies while Psiphon is after them; after them there is room for one of the two.
 
 When Psiphon is not connected, what would go through it stops, and nothing goes around it ([but for one case on an older Xray](#xray-core-versions)).
@@ -378,7 +379,7 @@ Every script but `psiphon/build.sh` has `--help` and a hermetic `selftest` that 
 | `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
 | `/etc/xray/disabled.json` | the web page | the proxies you turned off |
 | `/etc/xray/free.json` | `sub2xray free`, for `refresh.sh` | what the free lists offered and answered, and what is never published |
-| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation, and WARP or Psiphon before or after |
+| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation, WARP before or after, or Psiphon after |
 | `/etc/xray/warp.json` | the web page | the WARP identity and its key |
 | `/etc/xray/conf/20-chain.json` | `sub2xray`, for the web page | the outbounds of WARP or the way into Psiphon and back, while either is on |
 | `/etc/xray/psiphon/` | the web page, and **you** for `server_entries.txt` | Psiphon's settings file and country |

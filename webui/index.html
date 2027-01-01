@@ -381,7 +381,7 @@ function signedOut() {
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
 }
 
-// Whether WARP answers, asked apart from the status: it can take seconds.
+// Whether WARP or Psiphon answers, asked apart from the status: it can take seconds.
 async function reach() {
   if (S.reaching) return;
   S.reaching = true;

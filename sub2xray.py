@@ -1276,15 +1276,16 @@ def fragment(ob, setting):
 
 
 # ---- what stands before and after the proxies -------------------------------
-# Before: every proxy dials through the "warp" outbound. After: what the rules
-# sent to the balancer goes to "after" instead, which reaches the balancer again
-# through a loopback outbound. One identity cannot be in both places.
-# Psiphon stands after them only: "after" leaves through the tun device of
-# xray-psiphon-net.service, and Psiphon's client reaches the proxies at after-in.
+# Before: WARP, which every proxy dials through. After: WARP or Psiphon. What the
+# rules sent to the balancer goes to the "after" outbound instead, and comes back
+# to the balancer at after-in: WARP's through a loopback outbound, Psiphon's
+# client through an inbound, while its "after" leaves through the tun device of
+# xray-psiphon-net.service. One WARP identity cannot be in both places.
 
 LINKS = {"before": "off", "after": "off"}
 WARP_TAG, AFTER_TAG, VIA_POOL, AFTER_IN = "warp", "after", "via-pool", "after-in"
-# The page's test inbounds: one through WARP, one through the proxies alone.
+# The page's test inbounds: one through what stands before or after the proxies,
+# one through the proxies alone.
 TEST_IN, TEST_PORT = "link-test", 2083
 POOL_TEST_IN, POOL_TEST_PORT = "pool-test", 2085
 PSIPHON_DEVICE = "psiphon0"    # also in the xray-psiphon units and psiphon/run.py
@@ -3485,6 +3486,13 @@ def _selftest_psiphon():
         set_chain(d, links={"before": "warp"})
         extra = read_conf(os.path.join(d, CHAIN_CONF))
         assert [(o["tag"], o["protocol"]) for o in extra["outbounds"]] == [("warp", "wireguard"), ("after", "freedom")]
+        assert routing() == on
+        # the plan asks for Psiphon after the proxies only
+        try:
+            set_chain(d, links={"before": "psiphon"})
+            assert False, "Psiphon went before the proxies"
+        except Refusal:
+            pass
         assert routing() == on
         set_chain(d, links={"before": "off", "after": "off"})
         assert routing() == plain and not os.path.exists(os.path.join(d, CHAIN_CONF))
