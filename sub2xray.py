@@ -118,6 +118,7 @@ DOMAINS = "domains.txt"          # yours to edit; seeded if missing
 MANUAL = "60-manual.json"        # your own proxies; never pruned or published
 MANUAL_PREFIX = TAG_PREFIX + "-manual-"
 DISABLED = "disabled.json"       # proxies turned off, beside the confdir
+CHAIN = "chain.json"             # what is done to every proxy's connection, beside it too
 # The DNS server that looks the proxies' own names up directly when everything
 # goes through the proxies; without it those lookups wait for a proxy.
 NODES = "dns-nodes"
@@ -867,7 +868,7 @@ def config_id(ob):
     different configuration. Keying on node_id would have discarded those 51
     before the observatory ever got to find out which of them answered.
     """
-    return json.dumps({k: v for k, v in ob.items() if k != "tag"}, sort_keys=True)
+    return json.dumps({k: v for k, v in unfragmented(ob).items() if k != "tag"}, sort_keys=True)
 
 
 def row_key(origin, ob):
@@ -1168,6 +1169,104 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
     return conf
 
 
+# ---- fragmentation ----------------------------------------------------------
+# MahsaNG sends 10-20 pieces of the TLS hello together and then waits. Stock
+# xray waits after every piece, which costs seconds with the same numbers, so it
+# takes two stacked masks: the first cuts the hello into pieces and sends them
+# as one write, the second cuts that write and waits between the parts.
+FRAGMENT = {"on": False, "length": "10-20", "pieces": "10-20", "wait": "10-20"}
+
+
+def chain_path(outdir):
+    return os.path.join(os.path.dirname(os.path.abspath(outdir)), CHAIN)
+
+
+def span(text, lowest):
+    found = re.fullmatch(r"(\d{1,4})-(\d{1,4})", str(text))
+    low, high = (int(found[1]), int(found[2])) if found else (1, 0)
+    if not lowest <= low <= high:
+        raise Refusal("Write each number as a range, such as 10-20.")
+    return low, high
+
+
+def check_fragment(fragment):
+    if set(fragment) != set(FRAGMENT) or type(fragment["on"]) is not bool:
+        raise Refusal("The fragment setting needs on, length, pieces and wait.")
+    span(fragment["length"], 1)
+    span(fragment["pieces"], 1)
+    span(fragment["wait"], 0)
+    return fragment
+
+
+def read_chain(path):
+    try:
+        with open(path) as f:
+            chain = json.load(f)
+        return {**chain, "fragment": check_fragment({**FRAGMENT, **chain.get("fragment", {})})}
+    except FileNotFoundError:
+        return {"fragment": dict(FRAGMENT)}
+    except (ValueError, TypeError, AttributeError):
+        raise Refusal(f"{path} could not be read. Correct it, or delete it to turn fragmentation off.")
+
+
+def fragment_masks(fragment):
+    low, high = span(fragment["length"], 1)
+    fewest, most = span(fragment["pieces"], 1)
+    # MahsaNG's write holds one piece more than it counts, each with a 5-byte
+    # TLS record header: this is the length of that write.
+    together = [(count + 1) * (low + high + 10) // 2 for count in (fewest, most)]
+    return [{"type": "fragment", "settings": {"packets": "tlshello", "length": fragment["length"],
+                                              "delay": "0"}},
+            {"type": "fragment", "settings": {"packets": "1-1", "length": "%d-%d" % tuple(together),
+                                              "delay": fragment["wait"]}}]
+
+
+def own_masks(masks):
+    """Whether these are the two written here, and not ones written by hand."""
+    try:
+        first, second = [(m["type"], m["settings"]["packets"], m["settings"]["delay"]) for m in masks]
+    except (KeyError, TypeError, ValueError):
+        return False
+    return first == ("fragment", "tlshello", "0") and second[:2] == ("fragment", "1-1")
+
+
+def unfragmented(ob):
+    """The outbound as it was before fragment() touched it."""
+    ss = ob.get("streamSettings", {})
+    mask = ss.get("finalmask", {})
+    if not own_masks(mask.get("tcp")):
+        return ob
+    mask = {k: v for k, v in mask.items() if k != "tcp"}
+    ss = {k: v for k, v in ss.items() if k != "finalmask"}
+    return {**ob, "streamSettings": {**ss, **({"finalmask": mask} if mask else {})}}
+
+
+def fragment(ob, setting):
+    """The outbound with the setting applied: TLS and REALITY over TCP only.
+
+    Masks written by hand win, and stay.
+    """
+    ob = unfragmented(ob)
+    ss = ob.get("streamSettings", {})
+    if (not setting["on"] or not is_proxy(ob)
+            or str(ss.get("security", "")).lower() not in ("tls", "reality")
+            or str(ss.get("network", "tcp")).lower() in ("hysteria", "kcp", "mkcp", "quic")
+            or ss.get("finalmask", {}).get("tcp")):
+        return ob
+    mask = {**ss.get("finalmask", {}), "tcp": fragment_masks(setting)}
+    return {**ob, "streamSettings": {**ss, "finalmask": mask}}
+
+
+def set_fragment(outdir, changed):
+    """Keep the changed values, and rewrite the proxy files to match."""
+    path = chain_path(outdir)
+    chain = read_chain(path)
+    chain["fragment"] = check_fragment({**chain["fragment"], **changed})
+    replace_file(path, json_text(chain), 0o600)
+    for _, file in proxy_files(outdir):
+        write_outbounds(file, read_conf(file), chain)
+
+
 # ---- your own proxies, and the ones turned off ------------------------------
 
 def disabled_path(outdir):
@@ -1340,7 +1439,7 @@ def own_proxy(outdir, disabled, tag):
 
 def proxy_forms(ob):
     """An outbound as the text to edit: JSON, and a link if one says all of it."""
-    ob = {k: v for k, v in ob.items() if k != "tag"}
+    ob = {k: v for k, v in unfragmented(ob).items() if k != "tag"}
     try:
         link = to_uri(ob)
         if link and {k: v for k, v in parse(link, "").items() if k != "tag"} != ob:
@@ -1350,8 +1449,10 @@ def proxy_forms(ob):
     return {"link": link or "", "json": json.dumps(ob, indent=2)}
 
 
-def write_outbounds(path, conf):
+def write_outbounds(path, conf, chain):
     """A proxy file with its outbounds changed, removed when nothing is left in it."""
+    if "outbounds" in conf:
+        conf = {**conf, "outbounds": [fragment(ob, chain["fragment"]) for ob in conf["outbounds"]]}
     there = os.path.exists(path)
     if not conf.get("outbounds") and set(conf) <= {"outbounds"}:
         if there:
@@ -1431,8 +1532,9 @@ def change_proxies(outdir, disabled, put, drop, switch, xray):
         old.clear()
         old.update(ob, tag=item["tag"])
 
+    chain = read_chain(chain_path(outdir))
     for path, (_, conf) in files.items():
-        write_outbounds(path, conf)
+        write_outbounds(path, conf, chain)
     if off or os.path.exists(disabled):
         with open(disabled, "w") as f:
             os.fchmod(f.fileno(), 0o600)
@@ -1719,6 +1821,9 @@ def write_pool(outdir, pool, outbounds, size):
     would otherwise leave stale chunks behind, and -confdir would merge those
     dead nodes back in with no warning.
     """
+    # Read first: a setting that cannot be read must not cost the old files.
+    setting = read_chain(chain_path(outdir))["fragment"]
+    outbounds = [fragment(ob, setting) for ob in outbounds]
     for stale in glob.glob(os.path.join(outdir, f"50-pool-{pool}-*.json")):
         os.remove(stale)
     step = size if size > 0 else max(1, len(outbounds))
@@ -2587,6 +2692,7 @@ def _selftest():
 
     _selftest_switch()
     _selftest_off()
+    _selftest_fragment()
 
     # ---- export reads the confdir, which is what a prune leaves behind ---
     with tempfile.TemporaryDirectory() as d:
@@ -2786,6 +2892,58 @@ def _selftest_off():
     assert [o["tag"] for o in kept] == ["prox-main-1", "prox-main-3", "prox-main-4"], kept
 
 
+def _selftest_fragment():
+    """Fragmentation as MahsaNG's (10-20 bytes, 10-20 pieces, 10-20 ms): every
+    TLS and REALITY proxy over TCP that `pool` writes carries it, no other does,
+    and the published links stay as they were."""
+    masks = [{"type": "fragment", "settings": {"packets": "tlshello", "length": "10-20", "delay": "0"}},
+             {"type": "fragment", "settings": {"packets": "1-1", "length": "220-420", "delay": "10-20"}}]
+    key = base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
+    cut = {"raw.example": "vless://u@raw.example:443?security=tls",
+           "ws.example": "vless://u@ws.example:443?security=tls&type=ws",
+           "grpc.example": "trojan://pw@grpc.example:443?type=grpc",
+           "up.example": "vless://u@up.example:443?security=tls&type=httpupgrade",
+           "x.example": "vless://u@x.example:443?security=tls&type=xhttp",
+           "reality.example": f"vless://u@reality.example:443?security=reality&pbk={key}"}
+    whole = {"kcp.example": "vless://u@kcp.example:443?security=tls&type=kcp",
+             "hy.example": "hysteria2://pw@hy.example:443",
+             "ss.example": "ss://aes-256-gcm:pw@ss.example:443",
+             "10.0.0.1": "vless://u@10.0.0.1:443"}
+    with tempfile.TemporaryDirectory() as box:
+        d = box + "/conf"
+        os.mkdir(d)
+        env = dict(os.environ, PATH="/nonexistent", REFRESH_SUBS=box + "/none")
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
+                                  input="\n".join([*cut.values(), *whole.values()]), env=env,
+                                  capture_output=True, text=True, check=True).stdout
+
+        def written():
+            run("pool", "--name", "main")
+            with open(d + "/50-pool-main-01.json") as f:
+                return {o["settings"]["address"]: o["streamSettings"].get("finalmask")
+                        for o in json.load(f)["outbounds"]}
+
+        run("init")
+        plain, links = written(), run("export")
+        assert plain == dict.fromkeys([*cut, *whole]), plain
+        with open(box + "/chain.json", "w") as f:
+            json.dump({"fragment": {"on": True, "length": "10-20", "pieces": "10-20",
+                                    "wait": "10-20"}}, f)
+        assert written() == {**dict.fromkeys(whole), **dict.fromkeys(cut, {"tcp": masks})}, written()
+        assert run("export") == links
+
+    # the page offers the link of a proxy that carries it, and a mask written by hand stays
+    ob = parse(cut["raw.example"], "prox-manual-a")
+    on = {"on": True, "length": "10-20", "pieces": "10-20", "wait": "10-20"}
+    assert proxy_forms(fragment(ob, on))["link"].startswith("vless://u@raw.example:443?")
+    ob["streamSettings"]["finalmask"] = {"tcp": [{"type": "fragment", "settings": {
+        "packets": "tlshello", "length": "5-6", "delay": "1"}}]}
+    for setting in (on, dict(on, on=False)):
+        assert fragment(ob, setting) == ob, fragment(ob, setting)
+
+
 def _selftest_xray(xray):
     """Hand a real xray one confdir with every link type this file writes."""
     uid, key = str(uuid.UUID(int=1)), base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
@@ -2827,11 +2985,15 @@ def _selftest_xray(xray):
     assert len(outbounds) == len(links), (len(outbounds), len(links))
     import tempfile
     for mode, strategy in (("selective", "leastPing"), ("full", "leastLoad")):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as box:
+            d = box + "/conf"
+            os.mkdir(d)
             write_scaffold(d, "3m", mode, DEFAULT_DOMAINS,
                            {"tproxy_port": 12345, "proxy_listen": "127.0.0.1", "proxy_port": 2080,
                             "vless": "127.0.0.1:8585", "vless_id": "", "loglevel": "warning",
                             "access_log": "none"}, False, strategy)
+            with open(chain_path(d), "w") as f:
+                json.dump({"fragment": {**FRAGMENT, "on": True}}, f)
             write_pool(d, "real", outbounds, 0)
             r = subprocess.run([xray, "-test", "-confdir", d], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -2988,6 +3150,10 @@ if __name__ == "__main__":
         if not os.path.exists(os.path.join(args.outdir, ROUTING)):
             sys.exit(f"{args.outdir}/{ROUTING} missing - run: sub2xray.py "
                      f"--outdir {args.outdir} init")
+        try:
+            read_chain(chain_path(args.outdir))
+        except Refusal as e:
+            sys.exit(str(e))
         src = open(args.source).read() if args.source else sys.stdin.read()
         xray = shutil.which("xray")
         if not xray:

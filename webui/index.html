@@ -96,9 +96,14 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fld .note{grid-column:1/-1;margin:8px 0 0}#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
 .qr{justify-self:start;width:min(280px,100%);height:auto;border-radius:6px;border:1px solid var(--ln)}
 .fixed{grid-template-columns:minmax(0,1fr)}
+.fld.sl{grid-template-columns:minmax(0,1fr) auto}.fld.sl>.v>.sw{flex:none}
+.form>.fld{padding:10px 0}.form .fld>label{display:block}.form .v small{min-width:42px}.form>.fld:first-child{padding-top:0}.form>.fld:last-child{padding-bottom:0}
+#before>.fld{padding-bottom:0}#before .form{margin-bottom:0}
+button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min-height:28px;font-size:12.5px}
 @media (max-width:640px){
  .set{grid-template-columns:minmax(0,1fr)}#groups{display:none}.set>select{display:block}
  .fld{grid-template-columns:minmax(0,1fr)}.fld .v{grid-column:1;grid-row:auto;margin-top:5px;justify-content:flex-start}
+ .fld.sl{grid-template-columns:minmax(0,1fr) auto}.fld.sl .v{grid-column:2;grid-row:1/span 3;margin:0;justify-content:flex-end}
  main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}.pend{padding:11px 12px}
  .add select{width:100%}
  .two{grid-template-columns:minmax(0,1fr)}
@@ -193,6 +198,18 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
         <p style="margin:12px 0 4px"><small id="ruleshead"></small></p>
         <pre id="rules"></pre>
       </section>
+      <section id="chain">
+        <h3>Before the proxies</h3>
+        <p class="m" id="chainproblem" style="margin-top:4px" hidden></p>
+        <div id="before">
+          <div class="fld sl" id="fragrow">
+            <b class="name">Fragmentation</b>
+            <div class="v"><button type="button" class="sw" role="switch" id="frag" aria-label="Fragmentation" aria-checked="false"><i></i></button></div>
+            <div class="h">Cuts the first packet of each connection, so a filter cannot read it. Each new connection takes about 0.13 seconds longer.<br><button type="button" class="lk" id="nums"></button></div>
+          </div>
+          <div class="form" id="fragform" hidden></div>
+        </div>
+      </section>
       <section id="listed">
         <h3>Listed sites</h3>
         <p class="m" id="sitestext" style="margin-top:4px"></p>
@@ -245,11 +262,13 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
 // "put" holds added and edited proxies.
 // "set" maps a setting to its new text, "subs" a subscription's name to what it
 // should be, "files" a file's name to its new text and the version it was made from.
-const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [],
+const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [], fragment: {},
   set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
   draft: clean(), waiting: false, attempt: 0, proxies: null, form: null, picked: new Set(),
-  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0};
+  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false};
+const NUMBERS = [["length", "Length of a piece", "bytes", "Length", 1], ["pieces", "Pieces sent together", "pieces", "Pieces", 1],
+  ["wait", "Wait between packets", "ms", "Wait", 0]];
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
   "WireGuard", "Telegram", "This page", "Config files", "Fixed values"];
 const HTTPS_ONLY = "HTTPS only";
@@ -597,6 +616,7 @@ function track(s, box) {
   box.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${spoken}">
     ${up && !all ? "" : path(up ? way(yD) : way(yU), "var(--idle)", true)}
     ${up ? path(way(yU), proxy) : ""}${!up || !all ? path(way(yD), direct) : ""}
+    ${up && s.fragment?.on ? `<path d="M${xJ + 58} ${yU}H${narrow ? mid - 8 : mid - 14}" stroke="var(--p)" style="stroke-width:10;stroke-dasharray:3 10;stroke-linecap:butt"/><circle cx="${mid}" cy="${yU}" r="9" fill="var(--s)" stroke="var(--px)" stroke-width="4"/>` : ""}
     ${path(`M${x0} ${yM}H${xJ}M${xE + 8} ${yM}H${xR}`, "var(--ink)")}
     <circle cx="${xJ}" cy="${yM}" r="11" fill="var(--s)" stroke="var(--ink)" stroke-width="4"/>
     ${text(x0 - 4, yM - 18, narrow ? "Home" : "Your home network")}${text(xR + 8, yM - 18, "Internet", 'text-anchor="end"')}
@@ -624,6 +644,7 @@ function pending() {
   const s = S.status, d = S.draft, sites = s.sites || [], split = s.dnsThrough !== (s.mode === "all");
   const own = S.proxies ? S.proxies.proxies.filter(p => !p.from) : [];
   return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "",
+    fragment: s.fragment ? Object.fromEntries(Object.entries(d.fragment).filter(([key, value]) => value !== s.fragment[key])) : {},
     add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x)),
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
     // One from a subscription stays without being listed: a refresh that is writing the
@@ -639,7 +660,47 @@ function pending() {
 const names = {};   // by id, for a switch whose proxy is out of the list for a while
 const proxyName = id => names[id] = S.proxies.proxies.filter(p => p.id === id).map(p => p.name).join(" and ") || names[id];
 
+// Why the fragment numbers that changed cannot be applied, or "".
+function refusal(fragment) {
+  const bad = NUMBERS.some(([key, , , , lowest]) => {
+    if (!(key in fragment)) return false;
+    const found = fragment[key].match(/^(\d{1,4})-(\d{1,4})$/);
+    return !found || +found[1] < lowest || +found[1] > +found[2];
+  });
+  return bad ? "Write each number as a range, such as 10-20." : "";
+}
+
+function before(s) {
+  $("#chainproblem").hidden = !!s.fragment;
+  $("#chainproblem").textContent = s.fragmentProblem || "";
+  $("#before").hidden = !s.fragment;
+  if (!s.fragment) return;
+  const changed = pending().fragment, now = {...s.fragment, ...S.draft.fragment};
+  $("#frag").setAttribute("aria-checked", now.on);
+  $("#fragrow").classList.toggle("ch", "on" in changed);
+  // A number that stops the apply stays in sight.
+  const open = now.on && (S.nums || !!refusal(changed));
+  $("#nums").hidden = !now.on;
+  $("#nums").textContent = open ? "Hide the numbers" : "Change the numbers";
+  const form = $("#fragform");
+  form.hidden = !open;
+  if (!form.children.length) form.append(...NUMBERS.map(([key, label, unit]) => {
+    const input = el("input", {id: "frag-" + key, spellcheck: false, autocomplete: "off", maxLength: 20});
+    input.inputMode = "numeric";
+    input.dataset.fragment = key;
+    return el("div", {className: "fld"}, el("label", {htmlFor: input.id, textContent: label}),
+      el("div", {className: "v"}, input, el("small", {textContent: unit})),
+      el("div", {className: "h", textContent: "MahsaNG uses 10-20."}));
+  }));
+  for (const input of form.querySelectorAll("input")) {
+    const key = input.dataset.fragment;
+    if (input !== document.activeElement) input.value = now[key];
+    input.closest(".fld").classList.toggle("ch", key in changed);
+  }
+}
+
 function routing(s) {
+  before(s);
   const d = pending(), split = s.dnsThrough !== (s.mode === "all");
   const usable = !s.problem && s.mode;
   $("#noswitch").hidden = !!usable;
@@ -677,6 +738,8 @@ function routing(s) {
 function pend() {
   const d = pending(), changes = [];
   if (d.mode) changes.push(d.mode === "all" ? "Everything goes through the proxies" : "Only listed sites go through the proxies");
+  if ("on" in d.fragment) changes.push("Fragmentation " + (d.fragment.on ? "on" : "off"));
+  for (const [key, , , word] of NUMBERS) if (key in d.fragment) changes.push(`${word} ${d.fragment[key] || "empty"}`);
   changes.push(...d.put.map(x => (x.tag ? "Change proxy " : "Add proxy ") + x.name),
     ...d.switch.map(x => (x.on ? "Turn on " : "Turn off ") + proxyName(x.id)),
     ...d.drop.length > 2 ? [`Remove ${d.drop.length} proxies`] : d.drop.map(p => "Remove proxy " + p.name));
@@ -685,9 +748,10 @@ function pend() {
   $("#pend").hidden = !changes.length;
   if (!changes.length) return;
   const n = changes.length;
+  const no = refusal(d.fragment);
   $("#pend p").replaceChildren(el("b", {textContent: `${n} change${n > 1 ? "s" : ""} not applied.`}),
-    " " + changes.slice(0, 2).join(". ") + (n > 2 ? `, and ${n - 2} more` : "") + ".");
-  $("#apply").disabled = !!S.busy || S.waiting;
+    " " + (no || changes.slice(0, 2).join(". ") + (n > 2 ? `, and ${n - 2} more` : "") + "."));
+  $("#apply").disabled = !!S.busy || S.waiting || !!no;
   $("#apply").textContent = S.busy === "apply" ? "Testing" : S.waiting ? "Waiting" : "Test and apply";
   $("#discard").disabled = S.busy === "apply";
 }
@@ -1021,6 +1085,7 @@ async function applyChanges() {
     // Only what was sent: more may have been added meanwhile.
     const d = S.draft;
     if (d.mode === change.mode) d.mode = "";
+    for (const [key, value] of Object.entries(change.fragment)) if (d.fragment[key] === value) delete d.fragment[key];
     d.add = d.add.filter(x => !change.add.includes(x));
     d.remove = d.remove.filter(x => !change.remove.includes(x));
     d.put = d.put.filter(x => !change.put.some(y => y.tag === x.tag && y.name === x.name && y.text === x.text));
@@ -1164,6 +1229,12 @@ document.addEventListener("click", e => {
     if (S.noteFrom !== "wait") say();
     draw();
   }
+  if (b.id === "nums") { S.nums = !S.nums; draw(); }
+  if (b.id === "frag") {
+    S.draft.fragment.on = b.getAttribute("aria-checked") !== "true";
+    if (S.noteFrom !== "wait") say();
+    draw();
+  }
   if (b.dataset.mode || b.dataset.remove) {
     const d = S.draft;
     if (b.dataset.mode) d.mode = b.dataset.mode;
@@ -1197,6 +1268,11 @@ function typed(e) {
   if (S.noteFrom !== "wait") say();
   pend();
 }
+$("#fragform").oninput = e => {
+  S.draft.fragment[e.target.dataset.fragment] = e.target.value.trim();
+  if (S.noteFrom !== "wait") say();
+  draw();
+};
 $("#pane").oninput = typed;
 $("#pane").onchange = typed;
 $("#pane").onsubmit = e => {

@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites, changes every other setting and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites, sets fragmentation, changes every other setting and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -56,6 +56,8 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - Your own proxies live in `60-manual.json`, outside the pool glob, so a refresh never prunes or publishes them. Keep them there.
+- `/etc/xray/chain.json` owns fragmentation, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
+- Fragmentation stays two stacked `finalmask.tcp` entries (`fragment_masks`). Stock Xray waits after every piece, so one entry with MahsaNG's numbers costs seconds per connection.
 - A proxy that is off is in `/etc/xray/disabled.json` and nowhere in the confdir, or `pool` brings it back. It is matched by server and credential (`node_id`), because tags are positional.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
 - One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write, and the page about every proxy you add. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.

@@ -114,7 +114,7 @@ TELEGRAM_KEYS = {"tid": ("telegram", "api_id"), "thash": ("telegram", "api_hash"
 # What the page shows and does not change, with why.
 FIXED = (
     ("Folders and files", "XRAY_CONFDIR, --outdir, REFRESH_SUBS, REFRESH_OUT, REFRESH_LOCK, WG_STATE, "
-     "WG_CONF_NAME, XRAY_CONF, TGPUSH_CONFIG, path, state, session",
+     "WG_CONF_NAME, XRAY_CONF, TGPUSH_CONFIG, path, state, session, chain.json",
      "The page, the services and the container all find each other through them."),
     ("The account xray runs as", "XRAY_USER, User=, REFRESH_FETCH_USER",
      "The three must match, or xray captures its own traffic."),
