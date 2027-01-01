@@ -804,7 +804,7 @@ function drawForm() {
   if (!f) return;
   $("#pxform h4").textContent = f.edit ? "Edit " + f.name : "Add a proxy";
   for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-pressed", b.dataset.tab === f.tab);
-  $("#ftext").previousElementSibling.textContent = f.tab === "link" ? "Link (vless, vmess, trojan, ss or hysteria2)" : "Xray outbound as JSON";
+  $("#ftext").previousElementSibling.textContent = f.tab === "link" ? "Link (vless, vmess, trojan, ss, hysteria2 or socks)" : "Xray outbound as JSON";
   $("#fname").disabled = f.edit;
   $("#fsave").textContent = f.edit ? "Save proxy" : "Add proxy";
   $("#fsave").disabled = !!f.busy;
