@@ -7,7 +7,7 @@ it takes are the geo folder and the connection log, each checked.
 
   helper.py             answer the request on stdin
   helper.py selftest    stubbed systemctl, nft, ip, ss, journalctl, xray, docker,
-                        wg and qrencode; needs jq
+                        wg, qrencode and curl; needs jq
 """
 import base64
 import configparser
@@ -32,12 +32,15 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import server
 import settings
+import warp
 from settings import (CAPTURE, CONFDIR, ROOT, SUBS, Refusal, read_json, read_text,
                       run, show, sub2xray, systemctl)
 
 CONFLOCK = ROOT + "/run/xray-conf.lock"     # shared with refresh.sh
 DISABLED = ROOT + "/etc/xray/disabled.json"         # proxies turned off
 CHAIN = ROOT + "/etc/xray/chain.json"               # what is done to every proxy
+IDENTITY = ROOT + "/etc/xray/warp.json"             # the WARP identity and its keys
+LINKTEST = ROOT + "/run/xray-ui-link.json"          # the last test of WARP's link
 PUBLISHED = ROOT + "/var/lib/xray/working.txt"
 ALIVE = os.path.join(settings.CHECKOUT, "alive.sh")
 FORMS = ("link", "json")
@@ -139,7 +142,7 @@ def confdir_facts():
             proxies += sum(o.get("tag", "").startswith("prox") for o in conf.get("outbounds", []))
             for rule in conf.get("routing", {}).get("rules", []):
                 if rule.get("network") == "tcp,udp":
-                    mode = "all" if "balancerTag" in rule else "listed"
+                    mode = "all" if sub2xray.through(rule) else "listed"
         except (OSError, ValueError, AttributeError, TypeError):
             continue
     return mode, proxies
@@ -180,7 +183,7 @@ def routing_facts():
     try:
         with open(os.path.join(CONFDIR, sub2xray.ROUTING)) as f:
             direct, _ = sub2xray.switched_rules(json.load(f))
-        facts["dnsThrough"] = "balancerTag" in direct
+        facts["dnsThrough"] = sub2xray.through(direct)
     except sub2xray.Refusal as e:
         facts["problem"] = str(e)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -188,15 +191,65 @@ def routing_facts():
     return facts
 
 
-def fragment_facts():
-    """The fragment setting, or why it cannot be read."""
+def chain_facts():
+    """The fragment setting and what stands before and after the proxies, or why
+    that cannot be read."""
     try:
-        return {"fragment": sub2xray.read_chain(CHAIN)["fragment"], "fragmentProblem": ""}
+        chain = sub2xray.read_chain(CHAIN)
+        return {"fragment": chain["fragment"], "before": chain["before"], "after": chain["after"],
+                "chainProblem": ""}
     except sub2xray.Refusal as e:
         problem = str(e)
     except OSError:
         problem = "chain.json could not be read."
-    return {"fragment": None, "fragmentProblem": problem}
+    return {"fragment": None, "before": "off", "after": "off", "chainProblem": problem}
+
+
+def warp_facts():
+    """The identity without anything secret, or None."""
+    try:
+        with open(IDENTITY) as f:
+            identity = json.load(f)
+        return {"way": identity["way"], "made": clock(identity["made"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def answers(url, port):
+    # -f: with no proxy alive, xray's block answers plain HTTP with 403
+    return not run("curl", "-sf", "-m", "6", "-o", "/dev/null", "-x", "socks5h://127.0.0.1:%d" % port,
+                   "--", url).returncode
+
+
+def broken_link():
+    """"before" or "after" when WARP there does not answer: a page is asked for
+    through it, and the result is good for a while. After the proxies the way to
+    WARP goes through them, so it is named only while they answer on their own."""
+    chain = chain_facts()
+    side = next((side for side in sub2xray.LINKS if chain[side] != "off"), "")
+    if not side:
+        return ""
+    x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic")
+    start = x["ActiveEnterTimestampMonotonic"]
+    # just after a start the balancer has no test results, and blocks
+    if x["ActiveState"] != "active" or not start.isdigit() \
+            or time.monotonic() - int(start) / 1e6 < 30:
+        return ""
+    last = read_json(LINKTEST, {})
+    if last.get("start") != start or time.time() - last.get("at", 0) > 20:
+        try:
+            with open(os.path.join(CONFDIR, sub2xray.ROUTING)) as f:
+                url = json.load(f)["burstObservatory"]["pingConfig"]["destination"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return ""
+        # the page's user and xray can write this file, and curl would read an option
+        if not str(url).startswith(("http://", "https://")):
+            return ""
+        broken = not answers(url, sub2xray.TEST_PORT) and \
+            (side == "before" or answers(url, sub2xray.POOL_TEST_PORT))
+        last = {"start": start, "at": time.time(), "broken": broken}
+        sub2xray.replace_file(LINKTEST, json.dumps(last), 0o600)
+    return side if last["broken"] else ""
 
 
 def status():
@@ -247,6 +300,7 @@ def status():
     every = re.search(r"OnUnitInactiveUSec=(.+?) ;", t["TimersMonotonic"])
     quiet = re.search(r"REFRESH_QUIET=(\d+)", r["Environment"])
     mode, proxies = confdir_facts()
+    chain = chain_facts()
     units = [{"unit": u, "state": s, "text": text} for u, (s, text) in (
         ("xray", xray), ("xray-nftables", capture),
         ("xray-refresh.timer", timer), ("xray-refresh", refresh))]
@@ -255,7 +309,7 @@ def status():
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
             "mode": mode, "proxies": proxies, "freeKept": free_state().get("answered", 0),
-            **routing_facts(), **fragment_facts()}
+            **routing_facts(), **chain, "warp": warp_facts()}
 
 
 def capture_port():
@@ -415,6 +469,8 @@ def change_copy(box, request):
         shutil.copy(DISABLED, off)
     if os.path.exists(CHAIN):
         shutil.copy(CHAIN, chain)
+    if os.path.exists(IDENTITY):
+        shutil.copy(IDENTITY, sub2xray.warp_path(conf))
     state = box + "/wg"
     real = managed()
     copies = {path: state + path[len(settings.WG_STATE):] if path.startswith(settings.WG_STATE + "/")
@@ -473,8 +529,8 @@ def change_copy(box, request):
                          request["wg"]["name"])
 
     # Before the proxies below, which are written with it.
-    if request["fragment"]:
-        sub2xray.set_fragment(conf, request["fragment"])
+    if request["fragment"] or request["links"]:
+        sub2xray.set_chain(conf, request["fragment"], request["links"])
 
     subs = copies[settings.SUBS]
     if request["subs"] or request["unsub"]:
@@ -599,6 +655,8 @@ def apply(request):
             or not all(shaped(item, {"name": str, "text": str, "base": str}) for item in request["files"]) \
             or not all(key in sub2xray.FRAGMENT and type(value) is type(sub2xray.FRAGMENT[key])
                        and len(str(value)) <= 20 for key, value in request["fragment"].items()) \
+            or not all(key in sub2xray.LINKS and value in ("off", "warp")
+                       for key, value in request["links"].items()) \
             or not free_shaped(request["free"]):
         raise Refusal("Unknown request.")
     for site in add:
@@ -635,7 +693,7 @@ def apply(request):
 
 
 def nothing():
-    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {}, "free": {},
+    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {}, "links": {}, "free": {},
             "set": {}, "subs": [], "unsub": [], "files": []}
 
 
@@ -648,6 +706,22 @@ def wireguard(name, add):
     if add and os.path.exists(settings.WG_STATE + "/peers/%s.key" % name):
         raise Refusal("You already have a device named %s." % name)
     return apply({**nothing(), "wg": {"name": name, "add": add}})
+
+
+def warp_make(way):
+    if way not in ("udp", "tcp"):
+        raise Refusal("Unknown request.")
+    if os.path.exists(IDENTITY):
+        raise Refusal("The router has a WARP identity already. Remove it first.")
+    sub2xray.replace_file(IDENTITY, sub2xray.json_text(warp.register(way)), 0o600)
+
+
+def warp_remove():
+    chain = chain_facts()
+    if chain["chainProblem"] or any(chain[side] != "off" for side in sub2xray.LINKS):
+        raise Refusal("Turn WARP off and apply before you remove its identity.")
+    if os.path.exists(IDENTITY):
+        os.remove(IDENTITY)
 
 
 def certificate(cert, key):
@@ -807,12 +881,13 @@ def shaped(value, shape):
 
 def answer(request):
     """Every request has exactly the fields named here, with exactly these types."""
-    shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
+    shapes = {"status": {}, "reach": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
               "apply": {"mode": str, "add": list, "remove": list, "put": list, "drop": list,
-                        "switch": list, "fragment": dict, "free": dict, "set": dict, "subs": list,
+                        "switch": list, "fragment": dict, "links": dict, "free": dict, "set": dict, "subs": list,
                         "unsub": list, "files": list},
               "settings": {}, "wg": {"name": str, "add": bool}, "qr": {"name": str},
+              "warp": {"way": str}, "unwarp": {},
               "password": {"password": str}, "certificate": {"cert": str, "key": str}, "moved": {},
               "proxies": {}, "proxy": {"tag": str}, "link": {"tag": str, "id": str},
               "list": {"block": bool},
@@ -827,6 +902,8 @@ def answer(request):
         if request["unit"] not in LOGS:
             raise Refusal("Unknown request.")
         return {"lines": log_lines(LOGS[request["unit"]])}
+    if op == "reach":       # on its own: it can take seconds, and status must not wait
+        return {"broken": broken_link()}
     if op == "proxies":
         return proxies()
     if op == "proxy":
@@ -847,6 +924,12 @@ def answer(request):
             return apply(request)
         if op == "wg":
             return wireguard(request["name"], request["add"])
+        if op == "warp":
+            warp_make(request["way"])
+            return {}
+        if op == "unwarp":
+            warp_remove()
+            return {}
         if op == "certificate":
             certificate(request["cert"], request["key"])
             return {}
@@ -877,8 +960,8 @@ def serve(stdin, stdout):
 
 
 STUB = """#!/usr/bin/env python3
-# Stands in for systemctl, nft, ip, ss, journalctl, xray, docker, wg and
-# qrencode: keeps unit states in a file and records every call.
+# Stands in for systemctl, nft, ip, ss, journalctl, xray, docker, wg,
+# qrencode and curl: keeps unit states in a file and records every call.
 import base64, glob, hashlib, json, os, sys
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 box = os.environ["XRAY_UI_ROOT"]
@@ -976,7 +1059,7 @@ def selftest():
     with tempfile.TemporaryDirectory() as box:
         for d in ("/bin", "/etc/xray/conf", "/run"):
             os.makedirs(box + d)
-        for name in ("systemctl", "nft", "ip", "ss", "journalctl", "xray", "docker", "wg", "qrencode"):
+        for name in ("systemctl", "nft", "ip", "ss", "journalctl", "xray", "docker", "wg", "qrencode", "curl"):
             with open(box + "/bin/" + name, "w") as f:
                 f.write(STUB)
             os.chmod(box + "/bin/" + name, 0o755)
@@ -1454,6 +1537,93 @@ def selftest():
         assert all(v == [] for v in [*lengths(own_file).values(), *lengths(pool_file).values()])
         assert read(chain_file)["fragment"]["length"] == "30-40"
         ok("turned off, the proxies are as before and the numbers are kept")
+
+        # WARP before the proxies or after them, never both (one identity works in one
+        # place), and its keys never in a reply (the ask).
+        identity_file, extra = box + "/etc/xray/warp.json", box + "/etc/xray/conf/20-chain.json"
+
+        def links(**values):
+            return ask({"op": "apply", **nothing(), "links": values})
+
+        def dialers(path):
+            return {o["streamSettings"].get("sockopt", {}).get("dialerProxy") for o in read(path)["outbounds"]}
+
+        state(units=on_units(), loaded=True)
+        assert links(before="warp") == {"ok": False, "error": "Get a WARP identity first."}
+        secrets = {"privateKey": base64.b64encode(b"k" * 32).decode(), "token": "made-up-token-5d1e"}
+        with open(identity_file, "w") as f:
+            json.dump(dict(secrets, way="udp", made=int(time.time()), id="made-up-device", endpoint="162.159.192.5",
+                           port=2408, peer=base64.b64encode(b"p" * 32).decode(), reserved=[1, 2, 3],
+                           address=["172.16.0.2/32", "2606:4700:110:8a36::2/128"]), f)
+        assert links(before="warp", after="warp")["error"] == \
+            "WARP works in one place: before the proxies or after them."
+        assert links(before="psiphon")["error"] == "Unknown request."
+        assert links(before="warp") == {"ok": True, "restarted": True, "off": False}
+        assert dialers(own_file) == dialers(pool_file) == {"warp"}, read(pool_file)
+        assert os.stat(extra).st_mode & 0o777 == 0o640, oct(os.stat(extra).st_mode)
+        told = [ask({"op": op}) for op in ("status", "proxies", "settings")]
+        assert told[0]["before"] == "warp" and told[0]["warp"]["way"] == "udp", told[0]
+        assert not any(secret in json.dumps(told) for secret in secrets.values()), "a key in a reply"
+        assert ask({"op": "unwarp"})["error"] == "Turn WARP off and apply before you remove its identity."
+        assert ask({"op": "warp", "way": "udp"})["error"] == \
+            "The router has a WARP identity already. Remove it first."
+        ok("WARP goes before the proxies, and no reply holds its keys")
+
+        assert "broken" not in told[0] and ask({"op": "reach"}) == {"ok": True, "broken": ""}, told[0]
+        os.remove(box + "/run/xray-ui-link.json")
+        state(units=on_units(), loaded=True, fails=["curl"])
+        assert ask({"op": "reach"})["broken"] == "before"
+        ok("a page that does not come through WARP names it as the broken link")
+
+        # the helper takes no option for curl from a file others can write (AGENTS.md)
+        routing_file = box + "/etc/xray/conf/10-routing.json"
+        routing = read(routing_file)
+        for url, asks in (("-K/tmp/options", 0), ("https://example.com/generate_204", 1)):
+            with open(routing_file, "w") as f:
+                json.dump(dict(routing, burstObservatory={"pingConfig": {"destination": url}}), f)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(box + "/run/xray-ui-link.json")
+            state(units=on_units(), loaded=True)
+            ask({"op": "reach"})
+            curls = [c for c in calls() if c.startswith("curl ")]
+            assert len(curls) == asks and all(c.startswith("curl -sf ") and c.endswith(" -- " + url) for c in curls), curls
+        ok("only a web address reaches curl, and after --")
+
+        state(units=on_units(), loaded=True)
+        assert links(before="off", after="warp")["ok"]
+        assert dialers(pool_file) == {None} and read(extra)["outbounds"][0]["tag"] == "after"
+        # no proxy answers either, so WARP is not the broken link (the approved plan names it)
+        routing = dict(read(routing_file), burstObservatory={"pingConfig": {"destination": "http://example.com/204"}})
+        with open(routing_file, "w") as f:
+            json.dump(routing, f)
+        os.remove(box + "/run/xray-ui-link.json")
+        state(units=on_units(), loaded=True, fails=["curl"])
+        assert ask({"op": "reach"})["broken"] == ""
+        assert [c.split()[-3] for c in calls() if c.startswith("curl ")] == \
+            ["socks5h://127.0.0.1:2083", "socks5h://127.0.0.1:2085"], calls()
+        ok("while no proxy answers, WARP after them is not blamed")
+        state(units=on_units(), loaded=True)
+        assert links(after="off")["ok"] and not os.path.exists(extra)
+        assert ask({"op": "unwarp"}) == {"ok": True} and not os.path.exists(identity_file)
+        assert ask({"op": "warp", "way": "quic"})["error"] == "Unknown request."
+        ok("turned off, WARP leaves nothing behind, and its identity can be removed")
+
+        # Registration, against answers in the shape Cloudflare gives (as wgcf and usque read it).
+        config = {"client_id": "AQID", "interface": {"addresses": {"v4": "172.16.0.2", "v6": "fd00::2"}},
+                  "peers": [{"public_key": "made-up-peer",
+                             "endpoint": {"v4": "162.159.192.5:0", "host": "engage.cloudflareclient.com:2408"}}]}
+        asked, real = [], (warp.call, warp.wireguard_keys)
+        warp.call = lambda method, url, body, token="": asked.append((method, token)) or \
+            {"id": "made-up-device", "token": "made-up-token", "config": config}
+        warp.wireguard_keys = lambda: ("private", "public")
+        try:
+            got = warp.register("udp")
+        finally:
+            warp.call, warp.wireguard_keys = real
+        assert asked == [("POST", "")] and (got["endpoint"], got["port"], got["reserved"]) == \
+            ("162.159.192.5", 2408, [1, 2, 3]), (asked, got)
+        assert got["address"] == ["172.16.0.2/32", "fd00::2/128"] and got["peer"] == "made-up-peer", got
+        ok("a registration is read as Cloudflare answers it")
 
         assert "no published list" in ask({"op": "list", "block": False})["error"]
         with open(box + "/var/lib/xray/working.txt", "w") as f:

@@ -30,6 +30,7 @@ indistinguishable from one full of dead nodes.
 """
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import glob
@@ -123,6 +124,8 @@ MANUAL = "60-manual.json"        # your own proxies; never pruned or published
 MANUAL_PREFIX = TAG_PREFIX + "-manual-"
 DISABLED = "disabled.json"       # proxies turned off, beside the confdir
 CHAIN = "chain.json"             # what is done to every proxy's connection, beside it too
+CHAIN_CONF = "20-chain.json"     # the outbounds of what stands before or after the proxies
+WARP = "warp.json"               # the router's WARP identity, beside the confdir: it holds a key
 FREE = "free.json"               # what the last refresh made of the free lists, beside it too
 # The DNS server that looks the proxies' own names up directly when everything
 # goes through the proxies; without it those lookups wait for a proxy.
@@ -873,7 +876,7 @@ def config_id(ob):
     different configuration. Keying on node_id would have discarded those 51
     before the observatory ever got to find out which of them answered.
     """
-    return json.dumps({k: v for k, v in unfragmented(ob).items() if k != "tag"}, sort_keys=True)
+    return json.dumps({k: v for k, v in unchained(ob).items() if k != "tag"}, sort_keys=True)
 
 
 def row_key(origin, ob):
@@ -1170,7 +1173,7 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
     }
     if mode == "full":
         for rule in switched_rules(conf):
-            point(rule, True)
+            point(conf, rule, True)
     return conf
 
 
@@ -1194,6 +1197,13 @@ def span(text, lowest):
     return low, high
 
 
+def check_links(chain):
+    if any(chain[side] not in ("off", "warp") for side in LINKS):
+        raise Refusal("Before and after the proxies can each be off or warp.")
+    if all(chain[side] == "warp" for side in LINKS):
+        raise Refusal("WARP works in one place: before the proxies or after them.")
+
+
 def check_fragment(fragment):
     if set(fragment) != set(FRAGMENT) or type(fragment["on"]) is not bool:
         raise Refusal("The fragment setting needs on, length, pieces and wait.")
@@ -1207,9 +1217,11 @@ def read_chain(path):
     try:
         with open(path) as f:
             chain = json.load(f)
-        return {**chain, "fragment": check_fragment({**FRAGMENT, **chain.get("fragment", {})})}
+        chain = {**LINKS, **chain, "fragment": check_fragment({**FRAGMENT, **chain.get("fragment", {})})}
+        check_links(chain)
+        return chain
     except FileNotFoundError:
-        return {"fragment": dict(FRAGMENT)}
+        return {**LINKS, "fragment": dict(FRAGMENT)}
     except (ValueError, TypeError, AttributeError):
         # Not the path: the page's helper reads a copy that is gone by the time this is shown.
         raise Refusal(f"{CHAIN} could not be read. Correct it on the router.")
@@ -1263,14 +1275,188 @@ def fragment(ob, setting):
     return {**ob, "streamSettings": {**ss, "finalmask": mask}}
 
 
-def set_fragment(outdir, changed):
-    """Keep the changed values, and rewrite the proxy files to match."""
-    path = chain_path(outdir)
-    chain = read_chain(path)
-    chain["fragment"] = check_fragment({**chain["fragment"], **changed})
-    replace_file(path, json_text(chain), 0o600)
+# ---- WARP before or after the proxies ---------------------------------------
+# Before: every proxy dials through the "warp" outbound. After: what the rules
+# sent to the balancer goes to "after" instead, which reaches the balancer again
+# through a loopback outbound. One identity cannot be in both places.
+
+LINKS = {"before": "off", "after": "off"}
+WARP_TAG, AFTER_TAG, VIA_POOL, AFTER_IN = "warp", "after", "via-pool", "after-in"
+# The page's test inbounds: one through WARP, one through the proxies alone.
+TEST_IN, TEST_PORT = "link-test", 2083
+POOL_TEST_IN, POOL_TEST_PORT = "pool-test", 2085
+
+def private_host(host):
+    """A proxy on your own network, which WARP cannot reach."""
+    try:
+        return ipaddress.ip_address(str(host).strip("[]")).is_private
+    except ValueError:
+        return str(host).lower().endswith((".lan", ".local", ".home.arpa"))
+
+
+def behind_warp(stream, on):
+    """Stream settings whose connections dial through WARP, or no longer do.
+    XHTTP may download over a second one, with a sockopt of its own."""
+    stream = dict(stream)
+    sockopt = {k: v for k, v in stream.pop("sockopt", {}).items() if (k, v) != ("dialerProxy", WARP_TAG)}
+    if on:
+        sockopt.setdefault("dialerProxy", WARP_TAG)
+    if sockopt:
+        stream["sockopt"] = sockopt
+    for name in ("xhttpSettings", "splithttpSettings"):
+        if name in stream:
+            stream[name] = download_behind_warp(stream[name], on)
+    return stream
+
+
+def download_behind_warp(xhttp, on):
+    if "extra" in xhttp:        # xray reads these in place of the ones beside it
+        return {**xhttp, "extra": download_behind_warp(xhttp["extra"], on)}
+    if "downloadSettings" in xhttp:
+        return {**xhttp, "downloadSettings": behind_warp(xhttp["downloadSettings"], on)}
+    return xhttp
+
+
+def unchained(ob):
+    """The outbound as it was before chained() touched it."""
+    ob = unfragmented(ob)
+    if "streamSettings" not in ob:
+        return ob
+    return {**ob, "streamSettings": behind_warp(ob["streamSettings"], False)}
+
+
+def chained(ob, chain):
+    """A proxy as it is written: behind WARP, or fragmented. Behind WARP the
+    hello that fragmentation cuts is not on the wire."""
+    ob = unchained(ob)
+    if chain["before"] != "warp" or not is_proxy(ob):
+        return fragment(ob, chain["fragment"])
+    ss = ob.get("streamSettings", {})
+    if private_host(server_settings(ob).get("address", "")) or ss.get("sockopt", {}).get("dialerProxy"):
+        return ob
+    return {**ob, "streamSettings": behind_warp(ss, True)}
+
+
+def warp_path(outdir):
+    return os.path.join(os.path.dirname(os.path.abspath(outdir)), WARP)
+
+
+def read_warp(outdir):
+    """The identity, or None. The web page's helper makes it."""
+    try:
+        with open(warp_path(outdir)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+
+
+def warp_outbound(identity, before):
+    """Xray's own WARP: WireGuard over UDP, or MASQUE over TCP. Before the
+    proxies it leaves the router itself, with MahsaNG's values; after them it
+    dials through the loopback back into the balancer."""
+    tag = WARP_TAG if before else AFTER_TAG
+    sockopt = {"mark": FWMARK} if before else {"dialerProxy": VIA_POOL}
+    if identity["way"] == "tcp":
+        return {"tag": tag, "protocol": "masque",
+                "settings": {"address": identity["endpoint"], "port": identity["port"]},
+                "streamSettings": {
+                    "network": "masque", "security": "tls",
+                    "tlsSettings": {"serverName": "consumer-masque.cloudflareclient.com", "alpn": ["h2"]},
+                    "masqueSettings": {"warp": {"privateKey": identity["privateKey"],
+                                                "publicKey": identity["peer"],
+                                                "address": identity["address"]}},
+                    "sockopt": sockopt}}
+    stream = {"sockopt": sockopt}
+    if before:
+        # junk packets ahead of the handshake, so that it is not the first thing seen
+        stream["finalmask"] = {"udp": [{"type": "noise", "settings": {
+            "noise": [{"rand": "5-10", "delay": "1-2"} for _ in range(15)]}}]}
+    return {"tag": tag, "protocol": "wireguard",
+            "settings": {"secretKey": identity["privateKey"], "address": identity["address"],
+                         "noKernelTun": True, "mtu": 1280, "reserved": identity["reserved"],
+                         "peers": [{"publicKey": identity["peer"], "keepAlive": 5,
+                                    "endpoint": "%s:%d" % (identity["endpoint"], identity["port"])}]},
+            "streamSettings": stream}
+
+
+def chain_conf(chain, identity):
+    """20-chain.json, or None while nothing stands before or after the proxies.
+    The test inbounds are for the web page, which asks for a page through them."""
+    if all(chain[side] == "off" for side in LINKS):
+        return None
+    if identity is None:
+        raise Refusal("Get a WARP identity first.")
+    outbounds = [warp_outbound(identity, chain["before"] == "warp")]
+    if chain["after"] != "off":
+        outbounds.append({"tag": VIA_POOL, "protocol": "loopback", "settings": {"inboundTag": AFTER_IN}})
+    tests = [(TEST_IN, TEST_PORT)] + ([(POOL_TEST_IN, POOL_TEST_PORT)] if chain["after"] != "off" else [])
+    return {"inbounds": [{"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "socks",
+                          "settings": {"auth": "noauth"}} for tag, port in tests],
+            "outbounds": outbounds}
+
+
+def after_on(conf):
+    return any(r.get("inboundTag") == [AFTER_IN] for r in conf["routing"]["rules"])
+
+
+def through(rule):
+    """Whether this rule sends to the proxies."""
+    return rule.get("balancerTag") == "lb" or rule.get("outboundTag") == AFTER_TAG
+
+
+def route_chain(conf, chain):
+    """Point the rules that send to the proxies at what stands after them, or
+    back at the balancer."""
+    rules = conf["routing"]["rules"]
+    rules[:] = [r for r in rules if r.get("inboundTag") not in ([AFTER_IN], [TEST_IN], [POOL_TEST_IN])]
+    for rule in rules:
+        if rule.get("outboundTag") == AFTER_TAG:
+            del rule["outboundTag"]
+            rule["balancerTag"] = "lb"
+    if chain["after"] != "off":
+        for rule in rules:
+            if rule.get("balancerTag") == "lb":
+                del rule["balancerTag"]
+                rule["outboundTag"] = AFTER_TAG
+        rules.insert(0, {"type": "field", "inboundTag": [AFTER_IN], "balancerTag": "lb"})
+        rules.insert(1, {"type": "field", "inboundTag": [POOL_TEST_IN], "balancerTag": "lb"})
+    link = AFTER_TAG if chain["after"] != "off" else WARP_TAG if chain["before"] != "off" else None
+    if link:
+        rules.insert(0, {"type": "field", "inboundTag": [TEST_IN], "outboundTag": link})
+
+
+def apply_chain(outdir, chain):
+    """Make the confdir match the chain: its outbounds, the rules, the proxies."""
+    conf = chain_conf(chain, read_warp(outdir))
+    path = os.path.join(outdir, CHAIN_CONF)
+    if conf:
+        replace_file(path, json_text(conf), 0o640)
+    elif os.path.exists(path):
+        os.remove(path)
+    routing = os.path.join(outdir, ROUTING)
+    if os.path.exists(routing):
+        try:
+            with open(routing) as f:
+                rules = json.load(f)
+            before = json_text(rules)
+            route_chain(rules, chain)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Refusal(f"{ROUTING} could not be read, so nothing was changed.")
+        if json_text(rules) != before:
+            replace_file(routing, json_text(rules))
     for _, file in proxy_files(outdir):
         write_outbounds(file, read_conf(file), chain)
+
+
+def set_chain(outdir, fragment={}, links={}):
+    """Keep the changed values, and rewrite the confdir to match."""
+    path = chain_path(outdir)
+    chain = read_chain(path)
+    chain["fragment"] = check_fragment({**chain["fragment"], **fragment})
+    chain.update(links)
+    check_links(chain)
+    replace_file(path, json_text(chain), 0o600)
+    apply_chain(outdir, chain)
 
 
 # ---- your own proxies, and the ones turned off ------------------------------
@@ -1450,7 +1636,7 @@ def own_proxy(outdir, disabled, tag):
 
 def proxy_forms(ob):
     """An outbound as the text to edit: JSON, and a link if one says all of it."""
-    ob = {k: v for k, v in unfragmented(ob).items() if k != "tag"}
+    ob = {k: v for k, v in unchained(ob).items() if k != "tag"}
     try:
         link = to_uri(ob)
         if link and {k: v for k, v in parse(link, "").items() if k != "tag"} != ob:
@@ -1463,7 +1649,7 @@ def proxy_forms(ob):
 def write_outbounds(path, conf, chain):
     """A proxy file with its outbounds changed, removed when nothing is left in it."""
     if "outbounds" in conf:
-        conf = {**conf, "outbounds": [fragment(ob, chain["fragment"]) for ob in conf["outbounds"]]}
+        conf = {**conf, "outbounds": [chained(ob, chain) for ob in conf["outbounds"]]}
     there = os.path.exists(path)
     if not conf.get("outbounds") and set(conf) <= {"outbounds"}:
         if there:
@@ -1573,10 +1759,11 @@ def switched_rules(conf):
                  "rule for the tcp,udp network"))
 
 
-def point(rule, through_proxies):
+def point(conf, rule, through_proxies):
     rule.pop("outboundTag", None)
     rule.pop("balancerTag", None)
-    rule.update({"balancerTag": "lb"} if through_proxies else {"outboundTag": "direct"})
+    proxies = {"outboundTag": AFTER_TAG} if after_on(conf) else {"balancerTag": "lb"}
+    rule.update(proxies if through_proxies else {"outboundTag": "direct"})
 
 
 def dns_server(conf, tag):
@@ -1586,8 +1773,8 @@ def dns_server(conf, tag):
 
 def sites_rule(conf):
     return only([r for r in conf["routing"]["rules"]
-                 if r.get("balancerTag") == "lb" and "domain" in r
-                 and set(r) <= {"type", "domain", "balancerTag", "ruleTag"}],
+                 if through(r) and "domain" in r
+                 and set(r) <= {"type", "domain", "balancerTag", "outboundTag", "ruleTag"}],
                 "rule for the listed sites (sub2xray.py init --force writes it)")
 
 
@@ -1606,7 +1793,7 @@ def set_node_names(conf, names):
     direct_rule, rest = switched_rules(conf)
     servers[:] = [s for s in servers if not (isinstance(s, dict) and s.get("tag") == NODES)]
     rules[:] = [r for r in rules if r.get("inboundTag") != [NODES]]
-    if "balancerTag" in rest and names:
+    if through(rest) and names:
         servers.insert(0, {"address": dns_server(conf, "dns-direct")["address"], "tag": NODES,
                            "domains": names, "skipFallback": True, "finalQuery": True})
         rules.insert(rules.index(direct_rule) + 1,
@@ -1725,7 +1912,7 @@ def routing_change(outdir, subs, mode, add, remove):
             kept += "".join(site + "\n" for site in new)
             sites += new
             if not sites:
-                everything = mode == "all" or (not mode and "balancerTag" in rest)
+                everything = mode == "all" or (not mode and through(rest))
                 raise Refusal("Keep at least one site. The list is used again when you switch back."
                               if everything else
                               "The domain list is empty, so nothing would use the proxies.")
@@ -1736,7 +1923,7 @@ def routing_change(outdir, subs, mode, add, remove):
             sites_rule(conf)    # without it only Telegram would use the proxies
         if mode:
             for rule in (direct_rule, rest):
-                point(rule, mode == "all")
+                point(conf, rule, mode == "all")
         set_node_names(conf, node_names(outdir, subs))
     except Refusal:
         raise
@@ -1833,8 +2020,8 @@ def write_pool(outdir, pool, outbounds, size):
     dead nodes back in with no warning.
     """
     # Read first: a setting that cannot be read must not cost the old files.
-    setting = read_chain(chain_path(outdir))["fragment"]
-    outbounds = [fragment(ob, setting) for ob in outbounds]
+    chain = read_chain(chain_path(outdir))
+    outbounds = [chained(ob, chain) for ob in outbounds]
     for stale in pool_files(outdir, pool):
         os.remove(stale)
     step = size if size > 0 else max(1, len(outbounds))
@@ -2113,6 +2300,9 @@ def write_scaffold(outdir, probe_interval, mode, domains, inbound, force,
         else:
             write_json(path, conf)
             if name == ROUTING:
+                chain = read_chain(chain_path(outdir))
+                if any(chain[side] != "off" for side in LINKS):
+                    apply_chain(outdir, chain)      # the new rules, as the chain has them
                 sync_node_names(outdir, subscriptions_path(outdir))
 
 
@@ -2877,6 +3067,8 @@ def _selftest():
     _selftest_switch()
     _selftest_off()
     _selftest_fragment()
+    _selftest_chain()
+    _selftest_warp_download()
     _selftest_free()
 
     # ---- export reads the confdir, which is what a prune leaves behind ---
@@ -3129,6 +3321,103 @@ def _selftest_fragment():
         assert fragment(ob, setting) == ob, fragment(ob, setting)
 
 
+def _selftest_chain():
+    """WARP before the proxies or after them, as asked for: never both, because one
+    identity works in one place; before it, fragmentation is off and a proxy on the
+    home network is still reached; turned off again, nothing of it is left; the
+    published links never change."""
+    # the shape of an identity the page's helper saves, with made-up values
+    identity = {"way": "udp", "privateKey": base64.b64encode(bytes(32)).decode(),
+                "peer": base64.b64encode(bytes([1]) * 32).decode(), "endpoint": "162.159.192.5", "port": 2408,
+                "address": ["172.16.0.2/32", "2606:4700:110:8a36::2/128"], "reserved": [1, 2, 3]}
+    links = ["vless://u@raw.example:443?security=tls", "hysteria2://pw@hy.example:443",
+             "ss://aes-256-gcm:pw@192.168.1.20:8388"]
+    with tempfile.TemporaryDirectory() as box:
+        d = box + "/conf"
+        os.mkdir(d)
+        env = dict(os.environ, PATH="/nonexistent", REFRESH_SUBS=box + "/none")
+
+        def run(*args):
+            return subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
+                                  input="\n".join(links), env=env, capture_output=True, text=True,
+                                  check=True).stdout
+
+        def read(name):
+            with open(os.path.join(d, name)) as f:
+                return f.read()
+
+        def dialers():
+            return {o["settings"]["address"]: o["streamSettings"].get("sockopt", {}).get("dialerProxy")
+                    for o in json.loads(read("50-pool-main-01.json"))["outbounds"]}
+
+        def sent_to():
+            return [r.get("outboundTag") or r["balancerTag"]
+                    for r in json.loads(read(ROUTING))["routing"]["rules"]]
+
+        run("init")
+        run("pool", "--name", "main")
+        plain = read(ROUTING), read("50-pool-main-01.json"), run("export")
+        try:
+            set_chain(d, links={"before": "warp"})
+            assert False, "WARP went on without an identity"
+        except Refusal:
+            pass
+        with open(box + "/warp.json", "w") as f:
+            json.dump(identity, f)
+        with contextlib.redirect_stderr(io.StringIO()):
+            set_chain(d, {"on": True}, {"before": "warp"})
+        run("pool", "--name", "main")         # a refresh writes the pool anew
+        assert dialers() == {"raw.example": "warp", "hy.example": "warp", "192.168.1.20": None}, dialers()
+        assert "finalmask" not in read("50-pool-main-01.json"), "fragmented behind WARP"
+        warp = json.loads(read(CHAIN_CONF))["outbounds"]
+        assert [(o["tag"], o["protocol"]) for o in warp] == [("warp", "wireguard")], warp
+        assert warp[0]["settings"]["noKernelTun"] and warp[0]["settings"]["mtu"] == 1280, warp
+        assert run("export") == plain[2], "the published links changed"
+
+        set_chain(d, {"on": False}, {"before": "off", "after": "warp"})
+        assert set(dialers().values()) == {None}, dialers()
+        assert "lb" not in sent_to()[3:] and sent_to()[:3] == ["after", "lb", "lb"], sent_to()
+        chain = json.loads(read(CHAIN_CONF))["outbounds"]
+        assert [(o["tag"], o["protocol"]) for o in chain] == [("after", "wireguard"), ("via-pool", "loopback")]
+        # the switch between listed sites and everything keeps sending through WARP
+        for mode in ("all", "listed"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                for path, text in routing_change(d, box + "/none", mode, [], []).items():
+                    replace_file(path, text)
+            assert ("direct" == json.loads(read(ROUTING))["routing"]["rules"][-1]["outboundTag"]) == (mode == "listed")
+        run("init", "--force")
+        assert sent_to()[:3] == ["after", "lb", "lb"] and sent_to()[-2] == "after", sent_to()
+
+        with open(box + "/warp.json", "w") as f:
+            json.dump(dict(identity, way="tcp"), f)
+        set_chain(d)
+        assert json.loads(read(CHAIN_CONF))["outbounds"][0]["protocol"] == "masque"
+        try:
+            set_chain(d, links={"before": "warp"})
+            assert False, "one identity in two places"
+        except Refusal:
+            pass
+
+        set_chain(d, links={"after": "off"})
+        assert not os.path.exists(os.path.join(d, CHAIN_CONF))
+        assert (read(ROUTING), read("50-pool-main-01.json"), run("export")) == plain
+
+
+def _selftest_warp_download():
+    """"Every proxy dials through WARP" (the approved plan), the second
+    connection XHTTP downloads over included, wherever its settings are."""
+    down = {"address": "down.example", "port": 443, "network": "xhttp", "security": "tls"}
+    for xhttp in ({"downloadSettings": down}, {"extra": {"downloadSettings": down}},
+                  {"downloadSettings": dict(down, sockopt={"mark": 2})}):
+        ob = parse("vless://u@up.example:443?security=tls&type=xhttp", "prox-manual-split")
+        ob["streamSettings"]["xhttpSettings"] = xhttp
+        on = chained(ob, {"before": "warp", "after": "off", "fragment": FRAGMENT})
+        got = on["streamSettings"]["xhttpSettings"]
+        got = got.get("extra", got)["downloadSettings"]
+        assert got["sockopt"]["dialerProxy"] == "warp", on
+        assert unchained(on) == ob, unchained(on)
+
+
 def _selftest_free():
     """Free lists, as asked for: one limit for all of them together, the proxies
     that stayed in the pool are kept and the room left is filled with new ones,
@@ -3236,6 +3525,33 @@ def _selftest_free():
         assert "bad.example" in first and first - {"bad.example"} < again, (first, again)
 
 
+def _selftest_xray_warp(xray, d):
+    """The same confdir with WARP before and after, as WireGuard and, where this
+    xray has MASQUE, over TCP."""
+    def openssl(*args, stdin=None):
+        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, check=True).stdout
+
+    private = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+    public = openssl("pkey", "-pubout", "-outform", "DER", stdin=private)
+    key = base64.b64encode(bytes(range(32))).decode()
+    base = {"endpoint": "162.159.192.5", "port": 2408, "reserved": [1, 2, 3],
+            "address": ["172.16.0.2/32", "2606:4700:110:8a36::2/128"]}
+    identities = (dict(base, way="udp", privateKey=key, peer=key),
+                  dict(base, way="tcp", privateKey=private.decode(), peer=base64.b64encode(public).decode()))
+    for identity in identities:
+        with open(warp_path(d), "w") as f:
+            json.dump(identity, f)
+        for side in LINKS:
+            with contextlib.redirect_stderr(io.StringIO()):
+                set_chain(d, links=dict.fromkeys(LINKS, "off") | {side: "warp"})
+            r = subprocess.run([xray, "-test", "-confdir", d], text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if identity["way"] == "tcp" and "unknown transport protocol: masque" in r.stdout:
+                print("note: this xray has no MASQUE, so WARP over TCP was not loaded", file=sys.stderr)
+                return
+            assert r.returncode == 0, (identity["way"], side, r.stdout[-2000:])
+
+
 def _selftest_xray(xray):
     """Hand a real xray one confdir with every link type this file writes."""
     uid, key = str(uuid.UUID(int=1)), base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
@@ -3289,7 +3605,8 @@ def _selftest_xray(xray):
             write_pool(d, "real", outbounds, 0)
             r = subprocess.run([xray, "-test", "-confdir", d], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert r.returncode == 0, r.stdout[-2000:]
+            assert r.returncode == 0, r.stdout[-2000:]
+            _selftest_xray_warp(xray, d)
         # Kept on purpose: older xray ignores the "firewall" that replaces both.
         kept = ("This feature finalRules is deprecated",
                 'This feature "blackhole" outbound is deprecated')

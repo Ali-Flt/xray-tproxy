@@ -42,7 +42,7 @@ UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
 # What the page may send on; "apply", "proxy", "check", "link", "list", "qr" and
 # "certificate" carry credentials.
 OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "list", "wg", "qr",
-       "certificate")
+       "certificate", "warp", "unwarp")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
 # Not is_private: that also covers tunnels which hosts on the internet use.
@@ -290,7 +290,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.fail(401, "Sign in first.")
         if url.path == "/api/status":
             self.moved()
-        if url.path in ("/api/status", "/api/proxies", "/api/settings"):
+        if url.path in ("/api/status", "/api/reach", "/api/proxies", "/api/settings"):
             return self.reply(200, ask_helper({"op": url.path.rsplit("/", 1)[1]}))
         unit = parse_qs(url.query).get("unit", [""])[0]
         if url.path == "/api/log" and unit in UNITS:
