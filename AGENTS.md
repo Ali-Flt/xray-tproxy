@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, takes free ones from public lists, switches what goes through them, edits the listed sites, sets fragmentation, puts WARP before or after the proxies, changes every other setting and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, takes free ones from public lists, switches what goes through them, edits the listed sites, sets fragmentation, puts WARP before or after the proxies, connects Psiphon after them, changes every other setting and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -28,6 +28,9 @@ The README is the user-facing guide. Read it before changing anything.
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
 | `systemd/selftest.sh` | runs those two units in throwaway containers and checks that. |
+| `psiphon/run.py` | runs Psiphon's console client for `xray-psiphon.service`, dialing through the proxies, and logs only what is safe. |
+| `psiphon/build.sh` | builds that client from a pinned release. Runs as root, with Docker. |
+| `systemd/xray-psiphon{,-net}.service` | the client, and the tun device xray sends into. Enabled by the page only while Psiphon is on. |
 | `systemd/xray-refresh.{service,timer}` | runs `refresh.sh` every 30 minutes, measured from the end of the last cycle. |
 | `sub2xray.py` | builds the xray confdir from subscriptions and free lists (`init`, `pool`, `free`, `export`, `names`). |
 | `refresh.sh` | one refresh cycle: fetch, restart, prune until quiet, publish. |
@@ -52,6 +55,9 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - `xray.service` is installed in `/etc/systemd/system`, because a distro package of xray replaces the one in `/usr/lib` on every update.
 - Settings the page saves for a unit go in `zz-xray-ui.conf` drop-ins, never in the unit files, which `install.sh --force-units` replaces.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
+- While something stands after the proxies, every rule that sent to `lb` sends to the `after` outbound (`route_chain`), so a rule is the proxies' when `through` says so. The `after-in` inbound must go to `lb`, above every other rule, or the link loops into itself.
+- Psiphon's `after` outbound is bound to the device by name, which makes it fail when the device is gone. A mark and a route alone would send it out directly. Xray 26.3.27 connects directly anyway.
+- `xray-psiphon` reaches loopback only (`IPAddressDeny=any`), so it cannot go around the proxies. Its settings file and the client's notices carry IDs and addresses; `run.py` logs neither.
 - The page must not start with, stop with or depend on `xray.service`.
 - The page is HTTPS only until the user turns plain HTTP on, and HTTP then answers private addresses only, because everything the page shows and takes, the password and private keys included, crosses it in clear. The sign-in cookie and the `Origin` check follow the scheme of each connection: a browser drops a `Secure` or `__Host-` cookie that comes over HTTP.
 - The page finds the rules it changes by their shape (`switched_rules` and `sites_rule` in `sub2xray.py`). `init` must keep writing that shape.
@@ -60,7 +66,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - Your own proxies live in `60-manual.json`, outside the pool glob, so a refresh never prunes or publishes them. Keep them there.
-- `/etc/xray/chain.json` owns fragmentation and where WARP stands, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
+- `/etc/xray/chain.json` owns fragmentation and what stands before and after the proxies, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
 - Fragmentation stays two stacked `finalmask.tcp` entries (`fragment_masks`). Stock Xray waits after every piece, so one entry with MahsaNG's numbers costs seconds per connection.
 - A proxy that is off is in `/etc/xray/disabled.json` and nowhere in the confdir, or `pool` brings it back. It is matched by server and credential (`node_id`), because tags are positional.
 - A config from a Mahsa list is never published. `free_pools` in `sub2xray.py` notes them in `/etc/xray/free.json` before it writes a pool, and `export` leaves them out.
@@ -73,7 +79,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 
 ## Safe checks
 
-Never run `install.sh`, `uninstall.sh`, `refresh.sh`, `alive.sh`, `wg-peer.sh`, `webui/helper.py` (other than its selftest) or `nftables.conf` against a real host.
+Never run `install.sh`, `uninstall.sh`, `psiphon/build.sh`, `refresh.sh`, `alive.sh`, `wg-peer.sh`, `webui/helper.py` (other than its selftest) or `nftables.conf` against a real host.
 Those scripts change routing, firewall rules, systemd units, and files in `/etc/xray`.
 A mistake can cut off the machine's own network connections.
 Do not start `xray`, `xray-nftables`, or the Telegram container on a machine that carries real traffic.
@@ -81,14 +87,15 @@ Do not start `xray`, `xray-nftables`, or the Telegram container on a machine tha
 Checks that touch nothing outside the working copy:
 
 ```sh
-bash -n install.sh uninstall.sh refresh.sh alive.sh wg-peer.sh   # syntax
-python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
+bash -n install.sh uninstall.sh refresh.sh alive.sh wg-peer.sh psiphon/build.sh   # syntax
+python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py psiphon/run.py   # syntax
 ./refresh.sh selftest      # stubs systemctl, curl, journalctl and xray
 ./alive.sh selftest        # stubs journalctl
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
 python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray, docker, wg, qrencode and curl; needs jq
 python3 webui/server.py selftest   # a local server with a stubbed helper; needs openssl
+python3 psiphon/run.py selftest   # a stand-in client
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q
 systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in containers, keeps their image

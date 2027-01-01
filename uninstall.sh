@@ -2,13 +2,15 @@
 # uninstall - undo install.sh, and leave the network working.
 #
 #   sudo ./uninstall.sh           units, ruleset, routing, the web page and its
-#                                 account, and the unit drop-ins the page wrote.
+#                                 account, Psiphon's service, client and account,
+#                                 and the unit drop-ins the page wrote.
 #                                 Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
 #                                 list, the proxies turned off, the
-#                                 fragmentation setting, the WARP identity, the
-#                                 page's password and certificate, WireGuard's
-#                                 keys in /etc/xray/wg-peer, and the xray user
+#                                 fragmentation setting, the WARP identity,
+#                                 Psiphon's settings file, the page's password
+#                                 and certificate, WireGuard's keys in
+#                                 /etc/xray/wg-peer, and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root
 #
@@ -65,6 +67,7 @@ teardown() {
   say "stopping services"
   systemctl disable --now xray-refresh.timer xray-refresh.service \
                           xray-nftables.service xray.service >/dev/null 2>&1 || true
+  systemctl disable --now xray-psiphon.service xray-psiphon-net.service >/dev/null 2>&1 || true
 
   # ⚠ Not left to xray-nftables' ExecStopPost. That does not run if the unit was
   # already inactive or was stopped by hand earlier, and either can leave the
@@ -75,6 +78,9 @@ teardown() {
   # restarted without its ExecStartPre firing can leave duplicates behind.
   while ip rule del fwmark 1 table 100 2>/dev/null; do :; done
   ip route del local default dev lo table 100 2>/dev/null || true
+  # Psiphon's device and the rule that leads into it.
+  while ip rule del oif psiphon0 table 101 2>/dev/null; do :; done
+  ip tuntap del dev psiphon0 mode tun 2>/dev/null || true
 }
 
 still_loaded() {
@@ -104,6 +110,12 @@ remove_files() {
   # go with them.
   [[ ! -d "$CONF/ui" ]] || chgrp -R "$(id -g)" "$CONF/ui"
   userdel xray-ui >/dev/null 2>&1 || true
+
+  say "removing Psiphon"
+  rm -f "$UNITS/xray-psiphon.service" "$UNITS/xray-psiphon-net.service"
+  rm -rf "$ROOT/usr/local/lib/xray-psiphon" "$ROOT/var/lib/xray-psiphon" "$ROOT/run/xray-psiphon"
+  [[ ! -d "$CONF/psiphon" ]] || chgrp -R "$(id -g)" "$CONF/psiphon"
+  userdel xray-psiphon >/dev/null 2>&1 || true
 
   say "removing units and the launcher"
   # A package's own xray.service stays. Ours is the one that runs the confdir, in
@@ -201,6 +213,11 @@ seed() {
   touch "$d/xray.service.d/zz-xray-ui.conf" "$d/xray-refresh.service.d/zz-xray-ui.conf" \
         "$d/xray-refresh.timer.d/zz-xray-ui.conf" "$d/xray-ui-helper@.service.d/zz-checkout.conf" \
         "$d/xray-refresh.timer.d/override.conf"
+  mkdir -p "$work/root/usr/local/lib/xray-psiphon" "$work/root/etc/xray/psiphon" \
+           "$work/root/var/lib/xray-psiphon"
+  touch "$work/root/usr/lib/systemd/system/xray-psiphon.service" \
+        "$work/root/usr/lib/systemd/system/xray-psiphon-net.service" \
+        "$work/root/usr/local/lib/xray-psiphon/client" "$work/root/etc/xray/psiphon/psiphon.config"
 }
 run() { env UNINSTALL_ROOT="$work/root" "$SELF" "$@"; }
 
@@ -247,6 +264,16 @@ grep -q 'userdel xray-ui' "$CALLS" || die "the page's account survived"
 (( $(at 'nft delete table') < $(at 'systemctl disable --now xray-ui') )) \
   || die "the page was stopped before the capture was gone: $(cat "$CALLS")"
 ok "the page and its account go after the capture, and its password stays"
+
+# Psiphon after the proxies goes whole; its settings file stays, like the password.
+for f in usr/lib/systemd/system/xray-psiphon.service usr/lib/systemd/system/xray-psiphon-net.service \
+         usr/local/lib/xray-psiphon var/lib/xray-psiphon; do
+  [[ ! -e "$work/root/$f" ]] || die "$f survived"
+done
+grep -q 'ip tuntap del dev psiphon0' "$CALLS" || die "Psiphon's device was left"
+grep -q 'userdel xray-psiphon' "$CALLS" || die "Psiphon's account survived"
+[[ -f "$work/root/etc/xray/psiphon/psiphon.config" ]] || die "the settings file was deleted without --purge"
+ok "Psiphon's service, client, device and account go, and its settings file stays"
 
 # ⚠ THE ORDER. Removing the units first would strip the ExecStopPost that is the
 # only other thing able to unload the ruleset, leaving marked packets routed
