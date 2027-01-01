@@ -395,6 +395,9 @@ A host with non-ASCII letters is skipped too, unless the link already gives it i
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.
 
+Xray 26.3.27 applies the two fragmentation entries in the opposite order.
+There fragmentation cuts the TLS hello into packets but not into TLS records, so a filter that joins the packets can still read it.
+
 Xray 26.3.27 ignores `ipsExcluded` in the WireGuard inbound.
 There a peer reaches a LAN server by its address, but not always by its name.
 
