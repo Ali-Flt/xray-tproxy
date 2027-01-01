@@ -650,7 +650,8 @@ function lastRefresh(s) {
     (s.quiet < 60 ? s.quiet + " seconds." : minutes === 1 ? "1 minute." : minutes + " minutes.");
   const l = s.last;
   if (l.result === "ok") return `The last one finished at ${l.at}` +
-    (l.kept ? ` and kept ${l.kept[0]} of ${l.kept[1]} proxies${s.freeKept ? `, ${s.freeKept} of them free` : ""}.` : ".");
+    (!l.kept ? "." : s.freeKept ? ` and kept ${l.kept[1]} proxies, ${s.freeKept} of them free.`
+      : ` and kept ${l.kept[0]} of ${l.kept[1]} proxies.`);
   if (l.result === "failed") return `The last one failed at ${l.at}. The published list stays as it was. Its log says why.`;
   if (l.result === "stopped") return `The last one was stopped at ${l.at}.`;
   return "No refresh has run yet.";
@@ -864,6 +865,7 @@ function drawProxies() {
   drawFreeLists();
   const n = data.published;
   $("#pxpublished").textContent = n === null ? "No published list yet. A refresh writes it."
+    : data.free.on ? `${n} prox${n === 1 ? "y" : "ies"} passed the last refresh, without Mahsa's.`
     : `${n} subscription prox${n === 1 ? "y" : "ies"} passed the last refresh.`;
   for (const b of document.querySelectorAll("[data-copy]")) b.disabled = !n;
 }
@@ -902,8 +904,8 @@ function drawFreeLists() {
   const names = freeNames(), list = rows().filter(p => names.has(p.from));
   const sum = !f.on ? "" : S.status.running ? "A refresh is testing them."
     : f.answered != null ? `${f.answered} of ${f.tried} answered at ${f.at}`
-    : f.tried ? `${f.tried} being tested.`
-    : "None yet. Apply a list, then press Get new ones now.";
+    : f.tried ? "The last refresh did not finish testing them."
+    : f.lists.some(x => x.on) ? "None yet. Press Get new ones now." : "";
   $("#freesum").replaceChildren(f.answered != null && !S.status.running && f.on ? el("b", {textContent: sum}) : sum);
   $("#freerows").replaceChildren(...list.slice(0, S.freeAll ? list.length : 3).map(proxyRow));
   $("#freemore").hidden = list.length <= 3;
