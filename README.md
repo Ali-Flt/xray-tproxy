@@ -101,7 +101,7 @@ Lately is the last 60 minutes, or what you set under Count failures over the las
 The link is the one `sub2xray.py export` writes, with the proxy's tag as its name.
 The page gets the link from the router only when you press it.
 A proxy added as JSON may have settings that no link can hold; its row then says so, and **Edit** shows the JSON.
-If the browser does not let the page copy, the link appears selected in the proxy's row.
+If the browser does not let the page copy, the link appears selected in the proxy's row, and the published list under its two copy buttons.
 A link contains the proxy's credential, so treat it as a secret.
 
 The page refuses a link or JSON that xray does not accept, a name already in use, and turning off or removing the last proxy that is on.
