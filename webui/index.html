@@ -423,7 +423,7 @@ function fieldRow(f) {
   if (f.help) row.append(el("div", {className: "h", textContent: f.help}));
   row.append(el("div", {className: "c", textContent: f.kept}));
   if (f.key === "http") row.append(el("div", {className: "note bad", id: "httprisk", hidden: value === HTTPS_ONLY,
-    textContent: "Over HTTP, anyone on your network could read your password, the logs and your proxies' links."}));
+    textContent: "Over HTTP, anyone on your network could read everything this page shows and all you type into it, such as your password, your proxies' links and your WireGuard keys."}));
   return row;
 }
 
@@ -874,20 +874,32 @@ async function saveForm() {
   draw();
 }
 
+// Whether the browser let this page copy. Over HTTP it has no navigator.clipboard.
+async function toClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const focused = document.activeElement;
+    const box = el("textarea", {value: text, readOnly: true, style: "position:fixed;top:0"});
+    document.body.append(box);
+    box.select();
+    const copied = document.execCommand("copy");
+    box.remove();
+    focused.focus();
+    return copied;
+  }
+}
+
 async function copyList(block) {
   const answer = await api("/api/do", {op: "list", block});
   if (!answer.ok) return say(answer.error, true);
   const box = $("#copied");
-  try {
-    await navigator.clipboard.writeText(answer.text);
-    box.hidden = true;
-    say(block ? "Copied the working list as one block." : "Copied the working list as links.");
-  } catch {                         // the browser keeps its clipboard to itself
-    box.value = answer.text;
-    box.hidden = false;
-    box.select();
-    say("Your browser did not let this page copy. The list is selected below the buttons; copy it there.", true);
-  }
+  box.hidden = await toClipboard(answer.text);
+  if (box.hidden) return say(block ? "Copied the working list as one block." : "Copied the working list as links.");
+  box.value = answer.text;
+  box.select();
+  say("Your browser did not let this page copy. The list is selected below the buttons; copy it there.", true);
 }
 
 // It answers in the proxy's own row, because the note at the top may be out of sight.
@@ -895,16 +907,13 @@ async function copyLink(b) {
   const {link: id, tag} = b.dataset;
   const answer = await api("/api/do", {op: "link", tag, id});
   hideLink();
-  let why = answer.error;
-  if (answer.ok) try {
-    await navigator.clipboard.writeText(answer.text);
+  if (answer.ok && await toClipboard(answer.text)) {
     b.style.minWidth = b.getBoundingClientRect().width + "px";
     b.textContent = "Copied";
     setTimeout(() => { b.textContent = "Copy link"; }, 2000);
     return;
-  } catch {                         // the browser keeps its clipboard to itself
-    why = "Your browser did not let this page copy. The link is selected below; copy it there.";
   }
+  const why = answer.ok ? "Your browser did not let this page copy. The link is selected below; copy it there." : answer.error;
   const under = el("div", {className: "under"}, el("p", {className: "err", role: "alert", textContent: why}));
   b.closest(".row").append(under);
   if (!answer.ok) return;

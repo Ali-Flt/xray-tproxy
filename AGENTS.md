@@ -49,7 +49,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - Settings the page saves for a unit go in `zz-xray-ui.conf` drop-ins, never in the unit files, which `install.sh --force-units` replaces.
 - The WireGuard inbound needs `sniffing`, or no domain rule matches a peer's traffic and its listed sites go out unproxied without any error. Its `ipsExcluded` keeps LAN servers reachable by name.
 - The page must not start with, stop with or depend on `xray.service`.
-- The page is HTTPS only until the user turns plain HTTP on, and HTTP then answers private addresses only, because the password and unredacted logs cross it in clear. The sign-in cookie and the `Origin` check follow the scheme of each connection: a browser drops a `Secure` or `__Host-` cookie that comes over HTTP.
+- The page is HTTPS only until the user turns plain HTTP on, and HTTP then answers private addresses only, because everything the page shows and takes, the password and private keys included, crosses it in clear. The sign-in cookie and the `Origin` check follow the scheme of each connection: a browser drops a `Secure` or `__Host-` cookie that comes over HTTP.
 - The page finds the rules it changes by their shape (`switched_rules` and `sites_rule` in `sub2xray.py`). `init` must keep writing that shape.
 - The helper and `refresh.sh` change the confdir under `/run/xray-conf.lock`. `refresh.sh` releases it while it waits.
 - The `dns-proxied` server needs `skipFallback`, or xray asks it first for every name that is not listed too, without any error. `dns-direct` must not have it, because listed names fall back to it.
