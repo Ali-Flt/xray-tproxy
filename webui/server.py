@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """The web page of xray-tproxy, on every address of the router, over HTTPS.
+Plain HTTP answers on the same port when it is turned on, private addresses only.
 
 It runs as xray-ui, with no rights of its own: whatever needs root it asks of
 helper.py through a socket.
@@ -7,18 +8,19 @@ helper.py through a socket.
   server.py                        serve (xray-ui.service does this)
   server.py password               set a new password (run with sudo)
   server.py password --generate    ...or have one made and printed
-  server.py selftest               a local server over plain HTTP, stubbed helper
+  server.py selftest               a local server, stubbed helper; needs openssl
 
 Settings are in /etc/xray/ui/ui.json, which the page's Settings change: port,
-days (how long a sign-in lasts), cert and key. old_port is there while a new
-port waits to be opened. Forgotten password: run "password" again. Locked out after wrong
-tries: systemctl restart xray-ui.
+days (how long a sign-in lasts), http (true for plain HTTP too), cert and key.
+old_port is there while a new port waits to be opened. Forgotten password: run
+"password" again. Locked out after wrong tries: systemctl restart xray-ui.
 """
 import getpass
 import hashlib
 import hmac
 import http.cookies
 import http.server
+import ipaddress
 import json
 import os
 import secrets
@@ -36,7 +38,6 @@ DIR = os.environ.get("XRAY_UI_DIR", "/etc/xray/ui")
 STATE = os.environ.get("XRAY_UI_STATE", "/var/lib/xray-ui")
 HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
-COOKIE = "__Host-session"
 UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
 # What the page may send on; "apply", "proxy", "check", "link", "list", "qr" and
 # "certificate" carry credentials.
@@ -44,6 +45,9 @@ OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "l
        "certificate")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
+# Not is_private: that also covers tunnels which hosts on the internet use.
+HOME = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                          "::1/128", "fc00::/7", "fe80::/10")]
 TIMEOUT = 30        # seconds a client gets for its handshake and each read
 CLIENTS = 24        # requests served at once
 HEADERS = (
@@ -65,7 +69,7 @@ def load(path, default):
 
 
 def settings():
-    return {"port": 2081, "days": 30, "cert": DIR + "/cert.crt", "key": DIR + "/cert.key",
+    return {"port": 2081, "days": 30, "http": False, "cert": DIR + "/cert.crt", "key": DIR + "/cert.key",
             **load(DIR + "/ui.json", {})}
 
 
@@ -163,6 +167,13 @@ def tls_context():
     return tls
 
 
+def private(address):
+    """Whether it is an address of a home network, which the internet cannot use."""
+    ip = ipaddress.ip_address(address)
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in network for network in HOME)
+
+
 class Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     tls = None
@@ -225,7 +236,8 @@ class Server(http.server.ThreadingHTTPServer):
         # The handshake happens here, in the request's own thread, so a client
         # that stalls it takes one place, not the whole server.
         request.settimeout(TIMEOUT)
-        if not self.tls:
+        handshake = request.recv(1, socket.MSG_PEEK) == b"\x16"
+        if not handshake and settings()["http"] is True and private(address[0]):
             return super().finish_request(request, address)
         with self.tls.wrap_socket(request, server_side=True) as secured:
             super().finish_request(secured, address)
@@ -255,9 +267,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def fail(self, code, error, **more):
         self.reply(code, {"ok": False, "error": error, **more})
 
+    def secure(self):
+        return isinstance(self.connection, ssl.SSLSocket)
+
+    def cookie_name(self):
+        # a browser takes a __Host- cookie only over HTTPS
+        return "__Host-session" if self.secure() else "xray-ui-session"
+
     def token(self):
         try:
-            morsel = http.cookies.SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE)
+            morsel = http.cookies.SimpleCookie(self.headers.get("Cookie", "")).get(self.cookie_name())
         except http.cookies.CookieError:
             return ""
         return morsel.value if morsel else ""
@@ -279,15 +298,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.fail(404, "Not found.")
 
     def do_POST(self):
-        # A browser names the page a request comes from; only this one may change things.
-        if self.headers.get("Origin") != "https://%s" % self.headers.get("Host"):
-            return self.fail(403, "Refused: the request did not come from this page.")
         try:
             length = int(self.headers.get("Content-Length", ""))
             # room for many proxies switched or pasted at once
             body = json.loads(self.rfile.read(length)) if 0 <= length <= 262144 else None
         except ValueError:
             body = None
+        # A browser names the page a request comes from; only this one may change things.
+        # Checked with the body read: closing on an unread one loses the answer.
+        if self.headers.get("Origin") != "%s://%s" % ("https" if self.secure() else "http",
+                                                      self.headers.get("Host")):
+            return self.fail(403, "Refused: the request did not come from this page.")
         if not isinstance(body, dict):
             return self.fail(400, "Unreadable request.")
         if self.path == "/api/login":
@@ -321,7 +342,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.server.close(port)
         if port and answer.get("ok") and not answer.get("busy"):
             answer["port"] = port
-        if body["op"] == "certificate" and answer.get("ok") and Server.tls:
+        if body["op"] == "certificate" and answer.get("ok"):
             Server.tls = tls_context()      # new connections get it
         self.reply(200, answer)
 
@@ -334,9 +355,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if ask_helper({"op": "moved"}).get("ok"):
                 threading.Thread(target=self.server.close, args=(old,), daemon=True).start()
 
-    @staticmethod
-    def cookie(token, seconds):
-        return "%s=%s; Max-Age=%d; Path=/; Secure; HttpOnly; SameSite=Strict" % (COOKIE, token, seconds)
+    def cookie(self, token, seconds):
+        return "%s=%s; Max-Age=%d; Path=/; %sHttpOnly; SameSite=Strict" % (
+            self.cookie_name(), token, seconds, "Secure; " if self.secure() else "")
 
     def right_password(self, password, wrong):
         """The stored password, or None after answering why not."""
@@ -418,6 +439,17 @@ def selftest():
     with tempfile.TemporaryDirectory() as box:
         DIR = STATE = box
         HELPER = box + "/helper.sock"
+
+        def made(name, *kind):
+            pair = box + "/%s.crt" % name, box + "/%s.key" % name
+            subprocess.run(["openssl", "req", "-x509", "-nodes", "-days", "2", "-subj", "/CN=" + name,
+                            "-newkey", *kind, "-out", pair[0], "-keyout", pair[1]],
+                           check=True, capture_output=True)
+            return pair
+
+        routers = made("cert", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1")
+        Server.tls = tls_context()
+        unchecked = ssl._create_unverified_context()
         stub = socketserver.ThreadingUnixStreamServer(HELPER, Stub)
         threading.Thread(target=stub.serve_forever, daemon=True).start()
         set_password("correct horse battery")
@@ -429,18 +461,23 @@ def selftest():
             threading.Thread(target=server.serve_forever, daemon=True).start()
             return server
 
-        def call(method, path, body=None, cookie="", origin=None):
+        def connect(port, scheme="https"):
+            if scheme == "http":
+                return http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            return http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=unchecked)
+
+        def call(method, path, body=None, cookie="", origin=None, scheme="https"):
             port = server.server_address[1]
-            c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
-            headers = {"Cookie": cookie, "Origin": origin or "https://127.0.0.1:%d" % port}
+            c = connect(port, scheme)
+            headers = {"Cookie": cookie, "Origin": origin or "%s://127.0.0.1:%d" % (scheme, port)}
             c.request(method, path, None if body is None else json.dumps(body), headers)
             r = c.getresponse()
             data = r.read()
             c.close()
             return r.status, dict(r.getheaders()), data
 
-        def login(password):
-            status, headers, data = call("POST", "/api/login", {"password": password})
+        def login(password, scheme="https"):
+            status, headers, data = call("POST", "/api/login", {"password": password}, scheme=scheme)
             return status, headers.get("Set-Cookie", ""), json.loads(data)
 
         server = serve()
@@ -523,7 +560,7 @@ def selftest():
 
         def answers(port):
             try:
-                c = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                c = connect(port)
                 c.request("GET", "/api/status", headers={"Cookie": session})
                 return c.getresponse().status == 200
             except OSError:
@@ -574,20 +611,58 @@ def selftest():
         ok("the password changes only with the current one, and signs every device out")
         set_password("another password")
 
-        # bug: your own RSA certificate was not served beside the router's EC one
-        def made(name, *kind):
-            pair = box + "/%s.crt" % name, box + "/%s.key" % name
-            subprocess.run(["openssl", "req", "-x509", "-nodes", "-days", "2", "-subj", "/CN=" + name,
-                            "-newkey", *kind, "-out", pair[0], "-keyout", pair[1]],
-                           check=True, capture_output=True)
-            return pair
+        # Asked for: the page works over HTTP too when that is turned on, and
+        # stays HTTPS only until then.
+        def cut_off():
+            try:
+                call("GET", "/", scheme="http")
+            except OSError:
+                return True
 
-        routers = made("router", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1")
-        own = made("own", "rsa:2048")
+        assert cut_off()
         with open(box + "/ui.json", "w") as f:
-            json.dump({"cert": routers[0], "key": routers[1]}, f)
+            json.dump({"http": True}, f)
+        assert call("GET", "/", scheme="http")[0] == 200
+        status, cookie, _ = login("another password", "http")
+        flags = cookie.split("; ")
+        # a browser drops a cookie that is Secure, or named __Host-, when it comes over HTTP
+        assert status == 200 and "Secure" not in flags and not cookie.startswith("__"), cookie
+        assert {"Path=/", "HttpOnly", "SameSite=Strict"} <= set(flags), cookie
+        del asked[:]
+        assert call("POST", "/api/do", {"op": "off"}, flags[0], scheme="http")[0] == 200
+        assert call("POST", "/api/do", {"op": "off"}, flags[0], "http://evil.example", "http")[0] == 403
+        assert asked == [{"op": "off"}], asked
         session = login("another password")[1].split("; ")[0]
-        Server.tls = tls_context()
+        assert session.startswith("__Host-session=") and call("GET", "/api/status", cookie=session)[0] == 200
+        # a page changed on its way over HTTP must not use the HTTPS sign-in
+        over_http = "http://127.0.0.1:%d" % server.server_address[1]
+        assert call("POST", "/api/do", {"op": "off"}, session, over_http)[0] == 403
+
+        def answered(address):
+            ours, theirs = socket.socketpair()
+            with ours, theirs:
+                theirs.sendall(b"GET /api/status HTTP/1.0\r\n\r\n")
+                try:
+                    server.finish_request(ours, (address, 50000))
+                except ssl.SSLError:
+                    return False
+                return theirs.recv(12) == b"HTTP/1.0 401"
+
+        for address, near in (("192.168.1.20", True), ("::ffff:192.168.1.20", True), ("10.100.0.2", True),
+                              ("127.0.0.1", True), ("fd12:3456::20", True), ("fe80::1%eth0", True),
+                              ("8.8.8.8", False), ("::ffff:8.8.8.8", False), ("100.64.0.9", False),
+                              ("2001:4860:4860::8888", False),
+                              # bug: tunnels across the internet, which Python calls private
+                              ("2002:808:808::8", False), ("2001:0:4136:e378::1", False)):
+            assert answered(address) is near, address
+        ok("plain HTTP answers private addresses, not the internet")
+
+        os.remove(box + "/ui.json")
+        assert cut_off() and call("GET", "/api/status", cookie=session)[0] == 200
+        ok("plain HTTP answers beside HTTPS, and only while it is turned on")
+
+        # bug: your own RSA certificate was not served beside the router's EC one
+        own = made("own", "rsa:2048")
         address = ("127.0.0.1", server.server_address[1])
 
         def served():
@@ -598,13 +673,8 @@ def selftest():
                 return ssl.PEM_cert_to_DER_cert(f.read())
 
         assert served() == der(routers)
-        c = http.client.HTTPSConnection(*address, timeout=10, context=ssl._create_unverified_context())
-        c.request("POST", "/api/do", json.dumps({"op": "certificate", "cert": own[0], "key": own[1]}),
-                  {"Cookie": session, "Content-Type": "application/json",
-                   "Origin": "https://%s:%d" % address})
-        assert c.getresponse().status == 200
+        assert call("POST", "/api/do", {"op": "certificate", "cert": own[0], "key": own[1]}, session)[0] == 200
         assert served() == der(own)
-        Server.tls = None
         os.remove(box + "/ui.json")
         ok("a certificate you give is the one served from then on")
 

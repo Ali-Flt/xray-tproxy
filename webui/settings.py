@@ -44,6 +44,7 @@ WG_EXAMPLE = "vpn.example.com:51820"
 FILES = (sub2xray.ROUTING, sub2xray.INBOUNDS)
 STRATEGIES = ("leastPing", "leastLoad", "random", "roundRobin")
 LEVELS = ("debug", "info", "warning", "error", "none")
+SCHEMES = ("HTTPS only", "HTTPS and HTTP")      # by ui.json's "http"
 
 # (key, group, label, unit, help, kept in). The page draws them from this.
 FIELDS = (
@@ -101,6 +102,8 @@ FIELDS = (
     ("tcap", "Telegram", "Message header", "", "{n} new, {total} working, {when} and {stamp} the time.",
      "telegram/config.ini"),
     ("ui", "This page", "Port", "", "Kept out of the capture, on every network.", "ui.json"),
+    ("http", "This page", "Open this page over", "",
+     "HTTP is not encrypted. It needs a private address, such as 192.168.1.1.", "ui.json"),
     ("days", "This page", "Stay signed in for", "days", "For new sign-ins.", "ui.json"),
 )
 LABELS = {f[0]: f[2] for f in FIELDS}
@@ -273,7 +276,8 @@ def current():
                   within=str(seconds(xray["StartLimitIntervalUSec"])), nofile=xray["LimitNOFILE"],
                   geo=environment(xray["Environment"]).get("XRAY_LOCATION_ASSET", ""))
     ui = read_json(UIJSON, {})
-    values.update(since=str(ui.get("since", 60)), ui=str(ui.get("port", 2081)), days=str(ui.get("days", 30)))
+    values.update(since=str(ui.get("since", 60)), ui=str(ui.get("port", 2081)), days=str(ui.get("days", 30)),
+                  http=SCHEMES[ui.get("http") is True])
     try:
         conf = read_json(CONFDIR + "/" + sub2xray.ROUTING, {})
         values["strat"] = balancer(conf)["strategy"]["type"]
@@ -348,6 +352,8 @@ def overview():
             field["options"] = STRATEGIES
         if key == "log":
             field["options"] = LEVELS
+        if key == "http":
+            field["options"] = SCHEMES
         if key in SECRETS:
             field.update(secret=True, value="", saved=bool(values.get(key)))
         fields.append(field)
@@ -398,7 +404,8 @@ def checked(key, value):
     """The value as it will be written, or a Refusal."""
     if key in NUMBERS:
         return number(key, value)
-    if key == "strat" and value in STRATEGIES or key == "log" and value in LEVELS:
+    if key == "strat" and value in STRATEGIES or key == "log" and value in LEVELS \
+            or key == "http" and value in SCHEMES:
         return value
     if key == "probe":
         if re.fullmatch(r"[1-9]\d{0,5}(s|m|h)", value):

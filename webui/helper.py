@@ -430,6 +430,8 @@ def change_copy(box, request):
         ui["since"] = new["since"]
     if "days" in new:
         ui["days"] = new["days"]
+    if "http" in new:
+        ui["http"] = new["http"] == settings.SCHEMES[True]
     if "ui" in new and new["ui"] != ui.get("port", 2081):
         # the old port stays open until the page has loaded on the new one
         ui["old_port"] = ui.get("old_port", ui.get("port", 2081))
@@ -1430,7 +1432,8 @@ def selftest():
                 ("paddr", "everywhere", "not an IP address"), ("vless", "8585", "an address and a port"),
                 ("resv", "10.0.0.0", "not a network"), ("resv", "10.0.0.0/8 } ; drop", "not a network"),
                 ("keep", "22, ssh", "not a port"), ("probe", "soon", "such as 30s"),
-                ("strat", "fastest", "Unknown request"), ("acc", "/etc/shadow", "a file in /var/log/xray"),
+                ("strat", "fastest", "Unknown request"), ("http", "HTTP only", "Unknown request"),
+                ("acc", "/etc/shadow", "a file in /var/log/xray"),
                 ("geo", "/etc/xray", "does not hold geoip.dat"), ("ui", "99999", "from 1 to"),
                 ("wge", "vpn.example", "a port"), ("path", "/tmp", "Unknown request"),
                 # bug: with these no refresh could ever publish
@@ -1590,6 +1593,13 @@ def selftest():
         assert read(ui) == {"port": 2443, "days": 7, "since": 10, "vless_id": uid}
         assert "define KEEP_DIRECT_PORTS = { 22, 3128, 8585, 2443 }" in text(xray_etc + "/capture.nft")
         ok("a new port is opened beside the old one, which closes once the page has loaded")
+
+        # Asked for: HTTPS is the default, and plain HTTP beside it is a setting.
+        assert values("http") == ["HTTPS only"] and shown()["http"]["group"] == "This page"
+        assert apply_settings(http="HTTPS and HTTP") == {"ok": True, "restarted": False, "off": False}
+        assert read(ui)["http"] is True and values("http") == ["HTTPS and HTTP"]
+        assert apply_settings(http="HTTPS only")["ok"] and read(ui)["http"] is False
+        ok("plain HTTP is off until it is turned on, and is turned off again")
 
         assert ask({"op": "password", "password": "a new password"}) == {"ok": True}
         stored = read(xray_etc + "/ui/password")

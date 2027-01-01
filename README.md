@@ -48,6 +48,7 @@ Those two are printed only once.
 The router makes its own certificate, so a browser warns the first time.
 Some browsers, such as Chrome, ask again after a while, and the fingerprint should be the same each time.
 Compare the fingerprint it shows with the printed one, then accept it.
+It can [answer over plain HTTP too](#plain-http) once you turn that on.
 
 The page can:
 
@@ -142,7 +143,7 @@ If xray does not start listening with them, the old files are put back.
 | Services | how `xray.service` restarts, its file limit and geo folder | a drop-in of `xray.service` |
 | WireGuard | devices with their QR codes, and what a new device is told | `/etc/xray/wg-peer.env`, `/etc/xray/wg-peer/`, `05-wireguard.json` |
 | Telegram | shown when `telegram/config.ini` exists; saving restarts the container | `telegram/config.ini` |
-| This page | port, sign-in time, password, certificate | `/etc/xray/ui/` |
+| This page | port, plain HTTP, sign-in time, password, certificate | `/etc/xray/ui/` |
 | Config files | `10-routing.json` and `00-inbounds.json` as text | the file itself |
 
 The drop-ins are files named `zz-xray-ui.conf` under `/etc/systemd/system/`, so `install.sh --force-units` keeps them.
@@ -162,6 +163,24 @@ A new page port opens beside the old one, and the old one closes once the page h
 The browser may ask about the certificate again for the new port.
 The page cannot use a port below 1024.
 
+### Plain HTTP
+
+Under Settings, This page, set Open this page over to **HTTPS and HTTP**.
+Then `http://` opens the page too, on the same port, without a certificate warning.
+`https://` keeps working, and is all there is unless you change this.
+
+Nothing sent over HTTP is encrypted.
+Anyone who can watch your network's traffic could read the password you sign in with, the logs, which can quote a user ID or a key, and the links of your proxies.
+Use HTTP only on a network where you trust every device.
+
+HTTP answers only devices with a private address, such as `192.168.x.x` or `10.x.x.x`, and not the internet.
+Open the page by the router's private address, because a device that comes with its public IPv6 address gets no answer.
+The check goes by the sender's address, so a port forward that replaces it with a private one gets past the check.
+
+You sign in once over each of the two.
+Set it back to **HTTPS only** to turn HTTP off.
+If someone could have been watching meanwhile, change the password after that.
+
 ### On, off and sign-in
 
 Off stops the schedule and a running refresh, then removes the capture and stops xray.
@@ -178,13 +197,13 @@ sudo ./webui/server.py password
 If someone else's wrong tries lock you out, `sudo systemctl restart xray-ui` ends the wait.
 
 The page's port, 2081 unless you change it, is never captured, so the page opens when the proxy is off or broken.
-It answers on the internet side too, unless your firewall closes the port there.
+Over HTTPS it answers on the internet side too, unless your firewall closes the port there.
 The page runs as the account `xray-ui`, which has no rights.
 Whatever needs root it asks of `webui/helper.py`, which knows a short fixed list of requests.
 
 The page's files are copied to `/usr/local/lib/xray-ui`, so run `sudo ./install.sh --force-units` again after `git pull`.
 If you turned xray-tproxy off on the page, it stays off through that, and so does every proxy you turned off.
-The page's own settings are in `/etc/xray/ui/ui.json`: `port`, `days`, and the paths of your own certificate and key (`cert`, `key`).
+The page's own settings are in `/etc/xray/ui/ui.json`: `port`, `days`, `http` (`true` for plain HTTP too), and the paths of your own certificate and key (`cert`, `key`).
 A certificate you paste on the page is stored beside it.
 Restart `xray-ui` after editing it.
 The account `xray-ui` must be able to read both files.
