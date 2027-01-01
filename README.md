@@ -55,6 +55,7 @@ The page can:
 - turn the proxy on and off, and keep it that way across a restart of the router
 - run a refresh now, and turn the refresh schedule on and off
 - add your own proxies from a link or from JSON, edit and remove them
+- take free proxies from public lists
 - remove several proxies at once: the ones you select, the failing ones or all of them
 - turn any proxy off and on, your own and the subscriptions'
 - copy any one proxy as a link
@@ -121,12 +122,12 @@ A list that does not answer, or answers with something else, stops nothing.
 Turning a list off, or all of them, removes its proxies from the pool when you apply.
 
 The lists that come with the page are in [`subscriptions.txt.example`](subscriptions.txt.example).
-`mahsa` is the eight lists that [MahsaFreeConfig](https://github.com/mahsanet/MahsaFreeConfig) publishes for MahsaNG.
+`mahsa` stands for the lists that [MahsaFreeConfig](https://github.com/mahsanet/MahsaFreeConfig) publishes for MahsaNG.
 A free list of your own is a line `<name> <url> free` in `subscriptions.txt`.
 A list whose name one of your subscriptions has already is not used.
 
 Free proxies that pass a refresh are published with your own subscriptions', so Telegram gets them.
-A configuration from a `mahsanet` address is never published, not even when another list offers the same server and credential.
+A configuration from a `mahsanet` address is never published, not even when another list offers the same server and credential, then or later.
 `/etc/xray/free.json` records which those are.
 Nothing is fetched from MahsaNG's server, and no key or ID of its app is used.
 
@@ -380,7 +381,7 @@ The web page and every refresh keep that edit; `init --force` does not.
 
 **An empty pool is a silent total outage.** `fallbackTag` is `block`, so when the balancer can pick nobody, traffic is blackholed rather than leaking. `ALIVE_MIN` (default 1) refuses a prune that would leave fewer than N.
 
-**Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` lists more sources, with the overlap between them measured.
+**Probe cost is the whole pool, every interval, concurrently, with no backoff.** Past ~200 outbounds the balancer stops converging and looks like it is full of bad nodes. `sub2xray.py` prints the arithmetic when you cross it; cut it with `REFRESH_LIMIT`, `alive.sh --prune`, or a longer `--probe-interval`. `REFRESH_LIMIT` takes a **random** sample of each subscription, not the first N, so a small limit across many subscriptions rotates over the whole corpus instead of re-probing one fixed head. `subscriptions.txt.example` names public lists, and some that only duplicate them.
 
 **`pool` leaves out the proxies turned off on the web page.** `--disabled` names the file; by default it is `disabled.json` beside the confdir.
 

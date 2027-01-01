@@ -21,10 +21,11 @@
 
 radikal_secure  https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/main/secure/configs.txt
 
-# More sources, all verified to parse as plain URI lists (shadowmere is base64;
-# the .html ones are plain text despite the extension). Uncomment what you want.
+# The public lists under "Free lists" below work as ordinary subscriptions too
+# (shadowmere and Mahsa's are base64; the .html one is plain text despite the
+# extension).
 #
-# ⚠ Together these are >13000 distinct nodes, and the observatory probes the
+# ⚠ Together they are >13000 distinct nodes, and the observatory probes the
 #   TOTAL every interval. Do NOT enable several at REFRESH_LIMIT=150. Since
 #   --limit now samples at RANDOM rather than taking the head, a SMALL limit
 #   across MANY subscriptions is strictly better than a large one across few:
@@ -33,7 +34,7 @@ radikal_secure  https://raw.githubusercontent.com/0xRadikal/Free-v2ray-Configs/m
 #   Nine subscriptions at REFRESH_LIMIT=25 is ~225 nodes per cycle, which is
 #   about the budget one host converges on.
 
-# Measured as near-total duplicates of the lists above - they cost probe budget
+# Measured as near-total duplicates of the lists in this file - they cost probe budget
 # and add nothing. Kept here only so the next person does not re-test them:
 #   Epodonios/v2ray-configs   All_Configs_Sub.txt   3702 nodes, 103 not in solispirit
 #   youfoundamin/V2rayCollector  mixed_iran.txt      373 nodes, 0 not already covered

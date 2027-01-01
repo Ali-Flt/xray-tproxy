@@ -66,7 +66,8 @@
 #   released while it waits. The web page's helper takes it for a change.
 #
 # ⚠ Every cycle starts from an EMPTY pool: the existing 50-pool-*.json are set
-#   aside before the first fetch, so a cycle keeps only what it fetched itself.
+#   aside before the first fetch, so a cycle keeps only what it fetched itself,
+#   but for the free proxies it takes back from there.
 #   `pool` rewrites no pool but the one it is named for, so a subscription
 #   dropped from $SUBS, renamed, or simply not answering would otherwise leave
 #   its nodes on disk for ever, re-probed every interval with no source left to
@@ -212,7 +213,8 @@ fetch_pools() {
   # ⚠ The cycle starts from an empty pool. `pool` rewrites no other pool than
   # the one it was named for, so without this a subscription dropped from $SUBS,
   # renamed, or one that stops answering leaves its nodes on disk permanently -
-  # probed every interval, with nothing upstream left to vouch for them.
+  # probed every interval, with nothing upstream left to vouch for them. Free
+  # proxies are the exception: `sub2xray.py free` takes them back from $saved.
   #
   # Set ASIDE, not deleted. A confdir whose balancer selects tags that no
   # longer exist does not load, so if not one subscription answers, restoring

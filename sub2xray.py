@@ -13,8 +13,11 @@ node files every refresh, and in 10-routing.json only the dns-nodes names, which
 `names` also brings up to date. Conflating them is how a subscription refresh silently reverts your routing.
 `pool` leaves out the proxies the web page turned off, which wait in
 disabled.json beside the confdir.
-`export` is the way back out, and owns no state of its own: it rebuilds each
-URI from the outbound, so after `alive.sh --prune` it prints what survived.
+`free` writes the pools of the free lists for refresh.sh, and keeps free.json
+beside the confdir.
+`export` is the way back out: it rebuilds each URI from the outbound, so after
+`alive.sh --prune` it prints what survived, but for what free.json holds back
+as Mahsa's.
 
 This owns the secret-free half of the confdir. The wireguard inbound
 (05-wireguard.json) belongs to wg-peer.sh, because only it can generate the
@@ -1888,10 +1891,7 @@ def read_free(outdir):
 
 
 def save_free(outdir, state):
-    # 0600 like the other files about proxies
-    if not os.path.exists(free_path(outdir)):
-        os.close(os.open(free_path(outdir), os.O_CREAT | os.O_WRONLY, 0o600))
-    replace_file(free_path(outdir), json_text(state))
+    replace_file(free_path(outdir), json_text(state), 0o600)
 
 
 def offered_by(files):
@@ -1911,11 +1911,12 @@ def offered_by(files):
 
 def fill(survivors, fresh, limit):
     """Up to limit proxies in all: the survivors first, then from fresh, each
-    time for the list that has the fewest. Both are {name: [outbound]}."""
+    time for the list that has the fewest. Both are {name: [outbound]}, taken
+    from the end."""
     chosen = {name: [] for name in fresh}
     total = 0
     for source in (survivors, fresh):
-        left = {name: random.sample(obs, len(obs)) for name, obs in source.items()}
+        left = {name: list(obs) for name, obs in source.items()}
         while total < limit and any(left.values()):
             name = min((n for n in left if left[n]), key=lambda n: len(chosen[n]))
             chosen[name].append(left[name].pop())
@@ -1956,10 +1957,8 @@ def free_pools(outdir, subs, prev, got, limit, size, disabled, xray=None):
               for name in set(names) | private} if prev else {}
 
     # Saved before any pool is written: none may hold one that is not withheld yet.
-    state = read_free(outdir)
-    known = [ob for obs in before.values() for ob in obs]
-    known += [ob for _, ob, _ in proxy_entries(outdir, disabled)]
-    withheld = set(state.get("withheld", [])) & {proxy_key(ob) for ob in known}
+    # Never forgotten: another list can still offer what Mahsa's has moved on from.
+    withheld = set(read_free(outdir).get("withheld", []))
     withheld |= {proxy_key(ob) for name in private
                  for ob in offered[name] + before.get(name, [])}
     state = {"withheld": sorted(withheld), "offered": {n: len(offered[n]) for n in names}}
@@ -1973,6 +1972,8 @@ def free_pools(outdir, subs, prev, got, limit, size, disabled, xray=None):
     seen = {config_id(ob) for _, ob, _ in proxy_entries(outdir, disabled)}
     survivors = {name: unseen(before.get(name, []), seen, off) for name in names}
     fresh = {name: unseen(offered[name], seen, off) for name in names}
+    for obs in [*survivors.values(), *fresh.values()]:
+        random.shuffle(obs)
     while True:
         chosen = fill(survivors, fresh, limit)
         picked = [(name, ob) for name, obs in chosen.items() for ob in obs]
@@ -2025,11 +2026,11 @@ def export_uris(outdir, name=None):
     offered over two transports stays two entries - the observatory has just
     confirmed that both of them answer.
     """
-    pattern = f"50-pool-{name}-*.json" if name else "50-pool-*.json"
     uris, seen, unconvertible, duplicates = [], {}, [], []
     # A state that cannot be read stops the export rather than publish everything.
     withheld, held = set(read_free(outdir).get("withheld", [])), 0
-    for path in sorted(glob.glob(os.path.join(outdir, pattern))):
+    for path in (pool_files(outdir, name) if name else
+                 sorted(glob.glob(os.path.join(outdir, "50-pool-*.json")))):
         try:
             with open(path) as f:
                 outbounds = json.load(f).get("outbounds", [])
@@ -3149,6 +3150,9 @@ def _selftest_free():
             return subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
                                   input=source, env=env, capture_output=True, text=True, check=True).stdout
 
+        def exported():
+            return {urlsplit(line).hostname for line in run("export").split()}
+
         def pools():
             found = {}
             for origin, ob, _ in proxy_entries(d, box + "/disabled.json"):
@@ -3203,14 +3207,33 @@ def _selftest_free():
         # all of Mahsa's, and what another list shares with them, stays on the router
         refresh(100, **texts)
         assert sum(map(len, (pools()["mahsa"], pools()["wide"]))) == len(set(mahsa + wide) - {"paid.example"})
-        out = run("export")
-        published = {urlsplit(line).hostname for line in out.split()}
-        assert published == {"paid.example", "other.example", *(w for w in wide if w.startswith("w"))}, published
+        free_of_mahsa = {"paid.example", "other.example", *(w for w in wide if w.startswith("w"))}
+        assert exported() == free_of_mahsa, exported()
 
         # a lower limit drops some of those that are there, off drops them all
         refresh(4, **texts)
         assert len(pools()["mahsa"]) == len(pools()["wide"]) == 2, pools()
         assert refresh(0, **texts) == "" and set(pools()) == {"mine", "wide-open"}, pools()
+
+        # Mahsa's list fails, and the other one still offers what it had shared
+        refresh(100, wide=texts["wide"])
+        assert "shared.example" in pools()["wide"] and exported() == free_of_mahsa, exported()
+
+        # one proxy that xray refuses is replaced, and the others picked stay
+        refresh(0)
+        os.mkdir(box + "/bin")
+        write("bin/xray", f"#!{sys.executable}\nimport sys\nconf = sys.stdin.read()\n"
+              f"open({box + '/tested'!r}, 'a').write(conf + '\\n')\n"
+              "sys.exit('bad.example' in conf)\n")
+        os.chmod(box + "/bin/xray", 0o755)
+        env["PATH"] = box + "/bin"
+        said = refresh(4, mahsa=link("bad.example"),
+                       wide="\n".join(link(f"g{i}.example") for i in range(30)))
+        assert said == "free: kept 0 that answered, added 4 new, 4 in total\n", said
+        with open(box + "/tested") as f:
+            tried = [{server_settings(ob)["address"] for ob in json.loads(line)["outbounds"]} for line in f]
+        first, again = [hosts for hosts in tried if len(hosts) == 4]
+        assert "bad.example" in first and first - {"bad.example"} < again, (first, again)
 
 
 def _selftest_xray(xray):

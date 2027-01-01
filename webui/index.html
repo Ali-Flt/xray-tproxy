@@ -90,7 +90,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fld{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,230px);gap:2px 18px;padding:10px 0;border-top:1px solid var(--ln);align-items:center;align-content:start}.fld:first-child{border-top:0}
 .fld>label,.fld>b{font-weight:500;overflow-wrap:anywhere}.fld .h,.fld .c{grid-column:1;color:var(--mut);font-size:12.5px;overflow-wrap:anywhere}.fld .c{font:12px/1.55 ui-monospace,monospace}.fld .v>input[inputmode=numeric]{text-align:end}
 .fld .v{grid-row:1/span 3;grid-column:2;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;min-width:0}.fld .v>input,.fld .v>select{flex:1;min-width:0;width:auto}
-.fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
+.fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after,.fl.ch b::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
 .fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
 .fld .add{flex:1}#suburl{flex-grow:3}
 .fld .note{grid-column:1/-1;margin:8px 0 0}#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
@@ -183,16 +183,16 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
           <div id="own"></div>
         </section>
         <section id="free">
-          <div class="top"><h3>Free proxies</h3><div class="r"><button type="button" class="sw" role="switch" id="freeon" aria-checked="false"><i></i><span>Use free proxies</span></button><button type="button" id="freenew">Get new ones now</button></div></div>
+          <div class="top"><h3>Free proxies</h3><div class="r"><button type="button" class="sw" role="switch" id="freeon" aria-checked="false"><i></i><span class="name">Use free proxies</span></button><button type="button" id="freenew">Get new ones now</button></div></div>
           <p class="m lead">From public lists. Strangers run these servers. The ones that work are sent to Telegram, never those from Mahsa.</p>
           <p class="m" id="freewaits" hidden><small>Turn the proxy on to get new ones.</small></p>
           <div id="freebody" hidden>
             <div class="fld" id="freemaxrow"><label for="freemax">Keep at most</label><div class="v"><input id="freemax" inputmode="numeric" autocomplete="off" maxlength="6"><small>in total</small></div><div class="h">Above 200 proxies in all, the tests take too long to find the best one.</div></div>
             <div id="freelists"></div>
             <p id="freesum"></p>
-            <div id="freerows"></div>
-            <button type="button" class="lk" id="freemore"></button>
           </div>
+          <div id="freerows"></div>
+          <button type="button" class="lk" id="freemore"></button>
         </section>
         <div id="subs"></div>
         <section>
@@ -873,6 +873,7 @@ function drawProxies() {
 function drawFreeControls() {
   const now = freeNow(), change = freeChanges(), s = S.status;
   $("#freeon").setAttribute("aria-checked", now.on);
+  $("#freeon").classList.toggle("ch", "on" in change);
   $("#freebody").hidden = !now.on;
   $("#freemaxrow").classList.toggle("ch", "max" in change);
   if ($("#freemax") !== document.activeElement) $("#freemax").value = now.max;
