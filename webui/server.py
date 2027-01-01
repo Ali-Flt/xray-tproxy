@@ -45,6 +45,9 @@ OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "l
        "certificate")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
+# Not is_private: that also covers tunnels which hosts on the internet use.
+HOME = [ipaddress.ip_network(n) for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+                                          "::1/128", "fc00::/7", "fe80::/10")]
 TIMEOUT = 30        # seconds a client gets for its handshake and each read
 CLIENTS = 24        # requests served at once
 HEADERS = (
@@ -167,7 +170,8 @@ def tls_context():
 def private(address):
     """Whether it is an address of a home network, which the internet cannot use."""
     ip = ipaddress.ip_address(address)
-    return (getattr(ip, "ipv4_mapped", None) or ip).is_private
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return any(ip in network for network in HOME)
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -630,6 +634,9 @@ def selftest():
         assert asked == [{"op": "off"}], asked
         session = login("another password")[1].split("; ")[0]
         assert session.startswith("__Host-session=") and call("GET", "/api/status", cookie=session)[0] == 200
+        # a page changed on its way over HTTP must not use the HTTPS sign-in
+        over_http = "http://127.0.0.1:%d" % server.server_address[1]
+        assert call("POST", "/api/do", {"op": "off"}, session, over_http)[0] == 403
 
         def answered(address):
             ours, theirs = socket.socketpair()
@@ -644,7 +651,9 @@ def selftest():
         for address, near in (("192.168.1.20", True), ("::ffff:192.168.1.20", True), ("10.100.0.2", True),
                               ("127.0.0.1", True), ("fd12:3456::20", True), ("fe80::1%eth0", True),
                               ("8.8.8.8", False), ("::ffff:8.8.8.8", False), ("100.64.0.9", False),
-                              ("2001:4860:4860::8888", False)):
+                              ("2001:4860:4860::8888", False),
+                              # bug: tunnels across the internet, which Python calls private
+                              ("2002:808:808::8", False), ("2001:0:4136:e378::1", False)):
             assert answered(address) is near, address
         ok("plain HTTP answers private addresses, not the internet")
 

@@ -410,7 +410,7 @@ function fieldRow(f) {
   if (f.help) row.append(el("div", {className: "h", textContent: f.help}));
   row.append(el("div", {className: "c", textContent: f.kept}));
   if (f.key === "http") row.append(el("div", {className: "note bad", id: "httprisk", hidden: value === HTTPS_ONLY,
-    textContent: "Not encrypted: anyone on your network could read your password, the logs and your proxies' links."}));
+    textContent: "Over HTTP, anyone on your network could read your password, the logs and your proxies' links."}));
   return row;
 }
 

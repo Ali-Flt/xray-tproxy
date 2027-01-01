@@ -103,7 +103,7 @@ FIELDS = (
      "telegram/config.ini"),
     ("ui", "This page", "Port", "", "Kept out of the capture, on every network.", "ui.json"),
     ("http", "This page", "Open this page over", "",
-     "HTTP uses the same port and answers only devices on your own network.", "ui.json"),
+     "HTTP is not encrypted. It needs a private address, such as 192.168.1.1.", "ui.json"),
     ("days", "This page", "Stay signed in for", "days", "For new sign-ins.", "ui.json"),
 )
 LABELS = {f[0]: f[2] for f in FIELDS}
