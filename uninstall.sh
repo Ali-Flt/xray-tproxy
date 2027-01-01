@@ -6,9 +6,9 @@
 #                                 Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
 #                                 list, the proxies turned off, the
-#                                 fragmentation setting, the page's password and
-#                                 certificate, WireGuard's keys in
-#                                 /etc/xray/wg-peer, and the xray user
+#                                 fragmentation setting, the WARP identity, the
+#                                 page's password and certificate, WireGuard's
+#                                 keys in /etc/xray/wg-peer, and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root
 #
@@ -25,7 +25,8 @@
 #
 # ⚠ --purge deletes credentials, with no backup and no undo: pool files carry
 #   uuids, passwords and reality keys, as does disabled.json, 05-wireguard.json carries the wireguard
-#   SERVER key, and working.txt is the published node list. Without it, all of
+#   SERVER key, warp.json and 20-chain.json the WARP key, and working.txt is the
+#   published node list. Without it, all of
 #   that is left exactly where it is and only the system pieces are removed.
 #
 # The telegram container is not installed by install.sh and is not touched:

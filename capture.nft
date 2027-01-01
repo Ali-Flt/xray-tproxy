@@ -4,10 +4,8 @@ define XRAY_USER = "xray"     # must match User= in systemd/xray.service
 define TPROXY_PORT = 12345    # must match the all-in inbound in 00-inbounds.json
 # Never captured, in either direction. Two separate jobs:
 #
-#   inbound   a connection arriving on a public interface matches neither
-#             RESERVED_IP nor 192.168.0.0/16, so without the exemption it falls
-#             through to the tproxy rule and is handed to the transparent door
-#             instead of to the listener it was addressed to.
+#   inbound   a connection to a listener from another network, such as ssh from
+#             outside, goes to the listener and never to the transparent door.
 #   outbound  a connection this host MAKES to one of these ports must not be
 #             marked either, or it is routed to lo and then refused by
 #             prerouting, which is a silent drop. See the output chain.

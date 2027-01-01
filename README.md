@@ -1,7 +1,7 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
-A web page on the router turns it on and off, manages the proxies, chooses what goes through them, can fragment their TLS hello, changes the other settings and shows what it is doing.
+A web page on the router turns it on and off, manages the proxies, chooses what goes through them, can fragment their TLS hello or put Cloudflare's WARP before or after them, changes the other settings and shows what it is doing.
 
 ## Setup
 
@@ -36,7 +36,7 @@ docker compose up -d
 A distro package of xray, such as Arch's `xray-bin`, has its own `xray.service` in `/usr/lib` and writes it again on every update.
 The one in `/etc` wins over it, so a package update leaves this project's settings in effect.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, leaving a package's own `xray.service` alone and keeping your confdir, the published list, the proxies you turned off, the fragmentation setting, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, leaving a package's own `xray.service` alone and keeping your confdir, the published list, the proxies you turned off, the fragmentation setting, the WARP identity, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -63,6 +63,7 @@ The page can:
 - switch between sending only the listed sites through the proxies and sending everything
 - add sites to the list and remove them
 - turn fragmentation of the proxies' TLS hello on and off, and change its numbers
+- put WARP before the proxies or after them
 - show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
 - change every other setting on its Settings page
 
@@ -144,7 +145,7 @@ The list is `domains.txt`; the page keeps its comments.
 The page edits `10-routing.json` value by value, so other hand edits stay.
 The files in the confdir must be plain JSON, without comments.
 
-Changes to proxies, sites, the switch and fragmentation wait at the bottom of the page until you press **Test and apply**.
+Changes to proxies, sites, the switch, fragmentation and WARP wait at the bottom of the page until you press **Test and apply**.
 The page tests them on a copy first, and refuses a bad one with a reason, changing nothing.
 Then it restarts xray, so open connections drop for a few seconds; a change only to a proxy that is off needs no restart.
 If xray does not start listening, the old files are put back.
@@ -172,11 +173,45 @@ The second, `1-1`, cuts that write into packets, whose length is worked out from
 Every new connection takes longer, and so does every test of a proxy.
 
 The setting is kept in `/etc/xray/chain.json`, which only root reads.
-A change of fragmentation or of your proxies on the page rewrites every proxy file with it.
+A change of fragmentation, WARP or your proxies on the page rewrites every proxy file with it.
 A refresh and `sub2xray.py pool` write the subscription files with it.
 A proxy you write into `60-manual.json` by hand gets it the next time you change fragmentation or your proxies on the page.
 A proxy whose `finalmask.tcp` you wrote yourself keeps yours, unless it has the two-entry form above, which is taken for the one written here.
 The published links are the same with it on or off.
+
+### WARP
+
+The Routing page can put [Cloudflare WARP](https://developers.cloudflare.com/warp-client/) before the proxies or after them, never both, because one WARP identity works in one place.
+It is Xray's own WARP, so nothing else is installed.
+
+| | the route | who sees what |
+|---|---|---|
+| Before the proxies | home, WARP, proxy, site | your provider sees only Cloudflare |
+| After the proxies | home, proxy, WARP, site | the owner of a proxy sees only Cloudflare, and Cloudflare sees which sites you open |
+
+First press **Get one from Cloudflare**.
+Only then does the router ask Cloudflare for an identity, and pressing it accepts [Cloudflare's terms](https://www.cloudflare.com/application/terms/) for it.
+Those terms are written for Cloudflare's own app and name no other program, so Cloudflare may stop it working.
+If Cloudflare's address is blocked where you are, add `cloudflareclient.com` to the listed sites and apply first.
+Then turn WARP on and press **Test and apply**.
+
+The identity is made for UDP (WireGuard), or with **Over TCP** on for a network that blocks UDP (MASQUE, which needs `openssl` on the router and Xray 26.11.9 or newer).
+To change between the two, turn WARP off, apply, press **Remove** and get a new one.
+**Remove** deletes the identity from the router, not from Cloudflare.
+
+Before the proxies, every proxy dials through the `warp` outbound, except one with a private address on your own network.
+Fragmentation is not applied then, because WARP already hides the packet it cuts.
+After the proxies, the rules that send to the balancer send to the `after` outbound instead, which reaches the balancer again through a loopback.
+UDP goes through only if the proxy carries it.
+
+When WARP does not answer, the sites that use the proxies stop, and nothing goes around it.
+The page says so, with a button that turns WARP off.
+It asks for the test page through WARP itself, on `127.0.0.1:2083`, so the note can take half a minute to appear.
+While WARP before the proxies is down every proxy fails its test, and a refresh deletes none of them.
+
+The identity is kept in `/etc/xray/warp.json`, which only root reads, and its key is also in `20-chain.json` in the confdir, which root and xray read.
+The page never shows it.
+The published links are the same with WARP on or off.
 
 ### Settings
 
@@ -305,7 +340,9 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
 | `/etc/xray/disabled.json` | the web page | the proxies you turned off |
 | `/etc/xray/free.json` | `sub2xray free`, for `refresh.sh` | what the free lists offered and answered, and what is never published |
-| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation |
+| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation, and WARP before or after |
+| `/etc/xray/warp.json` | the web page | the WARP identity and its key |
+| `/etc/xray/conf/20-chain.json` | `sub2xray`, for the web page | the outbounds of WARP, while it is on |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
 | `/etc/xray/subscriptions.txt` | **you**, or the web page | `<pool-name> <url>` per line, with a third word `free` for a free list |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
@@ -422,6 +459,8 @@ A host with non-ASCII letters is skipped too, unless the link already gives it i
 
 Current Xray checks node certificates against its own list of root certificates, not the system's.
 A node with a self-signed or private certificate fails its probes and is pruned.
+
+Xray 26.3.27 has no MASQUE, so WARP works there over UDP only.
 
 Xray 26.3.27 applies the two fragmentation entries in the opposite order.
 There fragmentation cuts the TLS hello into packets but not into TLS records, so a filter that joins the packets can still read it.

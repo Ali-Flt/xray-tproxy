@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, takes free ones from public lists, switches what goes through them, edits the listed sites, sets fragmentation, changes every other setting and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, takes free ones from public lists, switches what goes through them, edits the listed sites, sets fragmentation, puts WARP before or after the proxies, changes every other setting and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -22,6 +22,7 @@ The README is the user-facing guide. Read it before changing anything.
 | `capture.nft` | the values the ruleset includes. Installed once, then the user's. |
 | `webui/server.py`, `webui/index.html` | the web page. Runs as `xray-ui`, which has no rights. |
 | `webui/helper.py` | the only part of the page that runs as root, once per request. It imports `sub2xray.py` from the checkout for the routing and proxy edits, and runs `alive.sh --failed` for their state. |
+| `webui/warp.py` | part of the helper: gets the WARP identity from Cloudflare. |
 | `webui/settings.py` | part of the helper: every other setting, where it is kept, how it is checked and written. |
 | `systemd/xray-ui*` | the page's service, and the socket that starts the helper. |
 | `systemd/xray.service` | runs xray with the confdir. Its `ExecStartPre` is `xray -test`. |
@@ -43,6 +44,9 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The capture must go when xray stops or systemd gives up on it, or the host stays offline, and must come back with xray, or traffic goes out unproxied without any error. `BindsTo=` and `ExecStopPost=` in `xray-nftables.service` and `Wants=` and `RestartMode=` in `xray.service` do that together. Run `systemd/selftest.sh` after touching either unit.
 - The `meta skuid $XRAY_USER return` rule is the first rule of the output chain in `nftables.conf`. It stops xray capturing its own traffic. Keep the user name in sync with `systemd/xray.service`.
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
+- WARP is in one place at a time, before the proxies or after them. `apply_chain` in `sub2xray.py` owns `20-chain.json`, the `after` and test rules and every proxy's `dialerProxy`. A rule that sends to the proxies says `balancerTag: lb`, or `outboundTag: after` while WARP is after them, so ask `through()`, never for `lb`.
+- The WARP identity's key is in `/etc/xray/warp.json` and `20-chain.json` only. Keep it out of `10-routing.json`, which the page shows, and out of every reply and log.
+- The capture leaves this router's own addresses alone, except DNS from home. Without that a router with a public address loses the replies to xray's own UDP, WARP's among them.
 - The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs, but for the connection log, which must be a file in `/var/log/xray`. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
 - A setting ends up in a unit drop-in, `capture.nft` or an env file that root reads, so `settings.py` matches each value in full before writing it.
 - `xray.service` is installed in `/etc/systemd/system`, because a distro package of xray replaces the one in `/usr/lib` on every update.
@@ -56,7 +60,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - While everything uses the pool, the `dns-nodes` server has to name every proxy and subscription host, or a router with its own DNS service goes offline. Whatever adds a node or a subscription calls `sync_node_names`.
 - `uninstall.sh` tears the ruleset and policy route down before it deletes any unit. Keep that order.
 - Your own proxies live in `60-manual.json`, outside the pool glob, so a refresh never prunes or publishes them. Keep them there.
-- `/etc/xray/chain.json` owns fragmentation, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
+- `/etc/xray/chain.json` owns fragmentation and where WARP stands, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
 - Fragmentation stays two stacked `finalmask.tcp` entries (`fragment_masks`). Stock Xray waits after every piece, so one entry with MahsaNG's numbers costs seconds per connection.
 - A proxy that is off is in `/etc/xray/disabled.json` and nowhere in the confdir, or `pool` brings it back. It is matched by server and credential (`node_id`), because tags are positional.
 - A config from a Mahsa list is never published. `free_pools` in `sub2xray.py` notes them in `/etc/xray/free.json` before it writes a pool, and `export` leaves them out.
@@ -83,7 +87,7 @@ python3 -m py_compile sub2xray.py telegram/bot.py webui/*.py     # syntax
 ./alive.sh selftest        # stubs journalctl
 ./uninstall.sh selftest    # runs against a temp root with stubbed nft and ip
 python3 sub2xray.py selftest
-python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray, docker, wg and qrencode; needs jq
+python3 webui/helper.py selftest   # stubs systemctl, nft, ip, ss, journalctl, xray, docker, wg, qrencode and curl; needs jq
 python3 webui/server.py selftest   # a local server with a stubbed helper; needs openssl
 python3 telegram/bot.py selftest
 docker compose -f telegram/docker-compose.yml config -q

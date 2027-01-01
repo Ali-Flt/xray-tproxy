@@ -42,7 +42,7 @@ UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
 # What the page may send on; "apply", "proxy", "check", "link", "list", "qr" and
 # "certificate" carry credentials.
 OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "list", "wg", "qr",
-       "certificate")
+       "certificate", "warp", "unwarp")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
 # Not is_private: that also covers tunnels which hosts on the internet use.
