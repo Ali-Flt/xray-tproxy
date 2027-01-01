@@ -5,8 +5,9 @@
 #                                 account, and the unit drop-ins the page wrote.
 #                                 Keeps your config and its settings
 #   sudo ./uninstall.sh --purge   ...and deletes the confdir, the published
-#                                 list, the proxies turned off, the page's
-#                                 password and certificate, WireGuard's keys in
+#                                 list, the proxies turned off, the
+#                                 fragmentation setting, the page's password and
+#                                 certificate, WireGuard's keys in
 #                                 /etc/xray/wg-peer, and the xray user
 #   ./uninstall.sh --help
 #   ./uninstall.sh selftest       stubs systemctl/nft/ip against a temp root

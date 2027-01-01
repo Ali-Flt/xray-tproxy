@@ -37,6 +37,7 @@ from settings import (CAPTURE, CONFDIR, ROOT, SUBS, Refusal, read_json, read_tex
 
 CONFLOCK = ROOT + "/run/xray-conf.lock"     # shared with refresh.sh
 DISABLED = ROOT + "/etc/xray/disabled.json"         # proxies turned off
+CHAIN = ROOT + "/etc/xray/chain.json"               # what is done to every proxy
 PUBLISHED = ROOT + "/var/lib/xray/working.txt"
 ALIVE = os.path.join(settings.CHECKOUT, "alive.sh")
 FORMS = ("link", "json")
@@ -187,6 +188,17 @@ def routing_facts():
     return facts
 
 
+def fragment_facts():
+    """The fragment setting, or why it cannot be read."""
+    try:
+        return {"fragment": sub2xray.read_chain(CHAIN)["fragment"], "fragmentProblem": ""}
+    except sub2xray.Refusal as e:
+        problem = str(e)
+    except OSError:
+        problem = "chain.json could not be read."
+    return {"fragment": None, "fragmentProblem": problem}
+
+
 def status():
     on = is_on()
     x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic", "InactiveEnterTimestampMonotonic")
@@ -242,7 +254,7 @@ def status():
             "schedule": schedule, "every": every.group(1) if every else "",
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
-            "mode": mode, "proxies": proxies, **routing_facts()}
+            "mode": mode, "proxies": proxies, **routing_facts(), **fragment_facts()}
 
 
 def capture_port():
@@ -394,11 +406,14 @@ def change_copy(box, request):
     """Make the change on a copy in box and test it. Returns what differs, as
     {path: new text, or None to remove it}."""
     conf, off = box + "/conf", box + "/disabled.json"
+    chain = sub2xray.chain_path(conf)
     os.mkdir(conf)
     for path in glob.glob(CONFDIR + "/*.json") + glob.glob(CONFDIR + "/" + sub2xray.DOMAINS):
         shutil.copy(path, conf)
     if os.path.exists(DISABLED):
         shutil.copy(DISABLED, off)
+    if os.path.exists(CHAIN):
+        shutil.copy(CHAIN, chain)
     state = box + "/wg"
     real = managed()
     copies = {path: state + path[len(settings.WG_STATE):] if path.startswith(settings.WG_STATE + "/")
@@ -451,6 +466,10 @@ def change_copy(box, request):
         settings.wg_peer(conf, state, settings.wg_env(), "add" if request["wg"]["add"] else "remove",
                          request["wg"]["name"])
 
+    # Before the proxies below, which are written with it.
+    if request["fragment"]:
+        sub2xray.set_fragment(conf, request["fragment"])
+
     subs = copies[settings.SUBS]
     if request["subs"] or request["unsub"]:
         settings.set_subscriptions(subs, request["subs"], request["unsub"])
@@ -487,8 +506,9 @@ def change_copy(box, request):
             raise Refusal(why_refused(request["add"], env))
     if settings.CAPTURE in changes:
         settings.check_capture(box, copies[settings.CAPTURE])
-    if read_text(DISABLED) != read_text(off):
-        changes[DISABLED] = read_text(off)
+    for real, made in ((DISABLED, off), (CHAIN, chain)):
+        if read_text(real) != read_text(made):
+            changes[real] = read_text(made)
     return changes
 
 
@@ -500,7 +520,7 @@ def restarts(changes):
 
 def mode_of(path):
     """For a file that is not there yet; one that is keeps its own."""
-    if path == DISABLED or path.startswith(settings.WG_STATE + "/"):
+    if path in (DISABLED, CHAIN) or path.startswith(settings.WG_STATE + "/"):
         return 0o600
     return 0o640 if path == settings.UIJSON or os.path.dirname(path) == CONFDIR else 0o644
 
@@ -555,7 +575,9 @@ def apply(request):
                        and item["form"] in FORMS for item in request["put"]) \
             or not all(shaped(item, {"id": str, "on": bool}) for item in request["switch"]) \
             or not all(shaped(item, {"name": str, "url": str, "on": bool}) for item in request["subs"]) \
-            or not all(shaped(item, {"name": str, "text": str, "base": str}) for item in request["files"]):
+            or not all(shaped(item, {"name": str, "text": str, "base": str}) for item in request["files"]) \
+            or not all(key in sub2xray.FRAGMENT and type(value) is type(sub2xray.FRAGMENT[key])
+                       and len(str(value)) <= 20 for key, value in request["fragment"].items()):
         raise Refusal("Unknown request.")
     for site in add:
         check_site(site)
@@ -591,7 +613,7 @@ def apply(request):
 
 
 def nothing():
-    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [],
+    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {},
             "set": {}, "subs": [], "unsub": [], "files": []}
 
 
@@ -741,7 +763,8 @@ def answer(request):
     shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
               "apply": {"mode": str, "add": list, "remove": list, "put": list, "drop": list,
-                        "switch": list, "set": dict, "subs": list, "unsub": list, "files": list},
+                        "switch": list, "fragment": dict, "set": dict, "subs": list, "unsub": list,
+                        "files": list},
               "settings": {}, "wg": {"name": str, "add": bool}, "qr": {"name": str},
               "password": {"password": str}, "certificate": {"cert": str, "key": str}, "moved": {},
               "proxies": {}, "proxy": {"tag": str}, "link": {"tag": str, "id": str},
@@ -1341,6 +1364,49 @@ def selftest():
               " with prox-manual-tokyo: context deadline exceeded"]]})
         assert [listed()[n]["failing"] for n in ("tokyo", "main-1")] == ["14:21", ""], listed()
         ok("a proxy that failed a test is shown failing since then")
+
+        # Fragmentation, set on the Routing page.
+        chain_file = box + "/etc/xray/chain.json"
+
+        def set_fragment(**values):
+            return ask({"op": "apply", **nothing(), "fragment": values})
+
+        def lengths(path):
+            return {o["tag"]: [m["settings"]["length"] for m in
+                               o["streamSettings"].get("finalmask", {}).get("tcp", [])]
+                    for o in read(path)["outbounds"]}
+
+        state(units=on_units(), loaded=True)
+        assert ask({"op": "status"})["fragment"] == {
+            "on": False, "length": "10-20", "pieces": "10-20", "wait": "10-20"}
+        assert set_fragment(on=True) == {"ok": True, "restarted": True, "off": False}
+        assert os.stat(chain_file).st_mode & 0o777 == 0o600, oct(os.stat(chain_file).st_mode)
+        for path in (own_file, pool_file):
+            assert all(v == ["10-20", "220-420"] for v in lengths(path).values()), lengths(path)
+        assert ask({"op": "status"})["fragment"]["on"] is True
+        ok("fragmentation goes on to your own proxies and the subscriptions', kept in a file only root reads")
+
+        key = listed()["main-1"]["id"]
+        assert change(switch=[{"id": key, "on": False}])["ok"]
+        assert set_fragment(length="30-40")["ok"]
+        assert change(switch=[{"id": key, "on": True}])["ok"]
+        assert lengths(pool_file) == {"prox-main-1": ["30-40", "440-840"],
+                                      "prox-main-2": ["30-40", "440-840"]}, lengths(pool_file)
+        ok("a proxy turned on again takes the setting that holds now")
+
+        before = read(chain_file), read(own_file), read(pool_file)
+        state(units=on_units(), loaded=True)
+        for bad in ({"length": "0-20"}, {"pieces": "20-10"}, {"wait": "10"}):
+            reply = set_fragment(**bad)
+            assert reply == {"ok": False, "error": "Write each number as a range, such as 10-20."}, reply
+        assert set_fragment(on="yes")["error"] == "Unknown request."
+        assert (read(chain_file), read(own_file), read(pool_file)) == before and not restarted(), calls()
+        ok("a number that is not a range changes nothing")
+
+        assert set_fragment(on=False)["restarted"]
+        assert all(v == [] for v in [*lengths(own_file).values(), *lengths(pool_file).values()])
+        assert read(chain_file)["fragment"]["length"] == "30-40"
+        ok("turned off, the proxies are as before and the numbers are kept")
 
         assert "no published list" in ask({"op": "list", "block": False})["error"]
         with open(box + "/var/lib/xray/working.txt", "w") as f:
