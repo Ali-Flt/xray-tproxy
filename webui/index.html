@@ -87,7 +87,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fld .v small{white-space:nowrap}.fld.ch>label::after,.ch>.name::after{content:"Changed";margin-inline-start:8px;color:var(--px);font-size:12.5px;font-weight:500}
 .fld.wide{grid-template-columns:minmax(0,1fr)}.fld.wide .v{grid-column:1;grid-row:auto;justify-content:flex-start}
 .fld .add{flex:1}#suburl{flex-grow:3}
-#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
+.fld .note{grid-column:1/-1;margin:8px 0 0}#pane .form{margin:8px 0}#pane textarea.file{min-height:340px}#pane>p.lead{margin-bottom:10px}
 .qr{justify-self:start;width:min(280px,100%);height:auto;border-radius:6px;border:1px solid var(--ln)}
 .fixed{grid-template-columns:minmax(0,1fr)}
 @media (max-width:640px){
@@ -240,6 +240,7 @@ const S = {page: "overview", unit: "xray", problems: false, follow: true, status
   settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0};
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
   "WireGuard", "Telegram", "This page", "Config files", "Fixed values"];
+const HTTPS_ONLY = "HTTPS only";
 const EXAMPLES = {link: "trojan://made-up-password@tokyo.example:443?security=tls&sni=tokyo.example#tokyo",
   json: JSON.stringify({protocol: "vless", settings: {address: "oslo.example", port: 443,
     id: "11111111-1111-4111-8111-111111111111", encryption: "none"},
@@ -408,6 +409,8 @@ function fieldRow(f) {
     el("div", {className: "v"}, input, ...f.unit ? [el("small", {textContent: f.unit})] : []));
   if (f.help) row.append(el("div", {className: "h", textContent: f.help}));
   row.append(el("div", {className: "c", textContent: f.kept}));
+  if (f.key === "http") row.append(el("div", {className: "note bad", id: "httprisk", hidden: value === HTTPS_ONLY,
+    textContent: "Not encrypted: anyone on your network could read your password, the logs and your proxies' links."}));
   return row;
 }
 
@@ -966,6 +969,12 @@ async function applyChanges() {
     for (const name of settings.unsub) d.unsub.delete(name);
     for (const f of settings.files) if (d.files.get(f.name)?.text === f.text) d.files.delete(f.name);
     S.round++;
+    if (settings.set.http === HTTPS_ONLY && location.protocol === "http:") {
+      S.busy = "move";              // this address no longer answers, so nothing may ask it
+      for (const [key, value] of Object.entries(settings.set)) field(key).value = value.trim();
+      draw();
+      return movePage("https:", answer.port || location.port, "The page moves to HTTPS.");
+    }
   }
   // Before the status: the list of changes is counted against both.
   if (S.proxies) await loadProxies();
@@ -987,17 +996,22 @@ async function applyChanges() {
       (answer.note ? " " + answer.note : "");
     if (answer.off) say("The test passed. It takes effect when you turn the proxy on." + more, false, "", "Saved.");
     else say((answer.restarted ? "The test passed, xray restarted and is running." : "xray did not have to restart.") + more, false, "", "Applied.");
-    if (answer.port) movePort(answer.port);
+    if (answer.port) movePage(location.protocol, answer.port, "The page moves to port " + answer.port + ".");
+    else if (settings.set.http && settings.set.http !== HTTPS_ONLY) {
+      const url = `http://${location.host}/`;
+      $("#msg").append(" This page now opens over HTTP too: ", el("a", {href: url, textContent: url}));
+    }
   }
   scrollTo(0, 0);
 }
 
 // The old port stays open until the page has loaded on the new one.
-function movePort(port) {
-  const url = `https://${location.hostname}:${port}/`;
-  say("Your browser may ask about the certificate again. If it does not open by itself: ", false, "",
-    "The page moves to port " + port + ".");
+function movePage(scheme, port, lead) {
+  const url = `${scheme}//${location.hostname}:${port}/`;
+  say((scheme === "https:" ? "Your browser may ask about the certificate again. " : "") +
+    "If it does not open by itself: ", false, "", lead);
   $("#msg").append(el("a", {href: url, textContent: url}));
+  scrollTo(0, 0);
   setTimeout(() => { location.href = url; }, 2000);
 }
 
@@ -1111,6 +1125,7 @@ function typed(e) {
   if (box.dataset.set) {
     unchanged(box.dataset.set, box.value) ? d.set.delete(box.dataset.set) : d.set.set(box.dataset.set, box.value);
     box.closest(".fld").classList.toggle("ch", d.set.has(box.dataset.set));
+    if (box.dataset.set === "http") $("#httprisk").hidden = box.value === HTTPS_ONLY;
   } else if (box.id === "filetext") {
     const now = S.settings.files.find(f => f.name === box.dataset.name);
     const base = d.files.get(now.name)?.base || now.base;
