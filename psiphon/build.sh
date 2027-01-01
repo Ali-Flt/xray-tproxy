@@ -12,7 +12,7 @@ command -v docker >/dev/null || { echo "missing: docker" >&2; exit 1; }
 install -d -m 0755 "$OUT"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 docker run --rm -v "$work:/out" golang:1.26-trixie sh -ec "
-  git clone -q --depth 1 --branch $TAG https://github.com/Psiphon-Labs/psiphon-tunnel-core /src
+  git -c advice.detachedHead=false clone -q --depth 1 --branch $TAG https://github.com/Psiphon-Labs/psiphon-tunnel-core /src
   cd /src
   [ \"\$(git rev-parse HEAD)\" = $COMMIT ] || { echo '$TAG no longer names $COMMIT' >&2; exit 1; }
   CGO_ENABLED=0 go build -trimpath -buildvcs=false -o /out/client ./ConsoleClient"
