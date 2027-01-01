@@ -180,8 +180,8 @@ def matcher(line):
 
 
 def b64d(s):
-    """Decode base64, tolerating missing padding and urlsafe alphabet."""
-    s = s.strip().replace("-", "+").replace("_", "/")
+    """Decode base64, tolerating percent-encoding, missing padding and urlsafe alphabet."""
+    s = unquote(s).strip().replace("-", "+").replace("_", "/")
     return base64.b64decode(s + "=" * (-len(s) % 4)).decode("utf-8", "replace")
 
 
@@ -542,7 +542,7 @@ def parse_socks(uri, tag):
     if ":" in userinfo:
         user, colon, password = (unquote(part) for part in userinfo.partition(":"))
     else:
-        user, colon, password = b64d(unquote(userinfo)).partition(":")
+        user, colon, password = b64d(userinfo).partition(":")
     if userinfo and not colon:
         raise Refusal("socks sign-in is not user:password")
     host, _, port = hostport.rstrip("/").rpartition(":")
@@ -2383,6 +2383,12 @@ def _selftest():
         assert o["streamSettings"] == {"sockopt": {"mark": FWMARK}}, u
         assert "security" not in o["streamSettings"], u
     assert parse(sip, "t")["settings"]["method"] == "aes-256-gcm"
+    # Mahsa's open lists percent-encode the padding.
+    for link, password in (("ss://YWVzLTI1Ni1nY206c3Nwdzg%3D@s.com:8388#n", "sspw8"),
+                           ("ss://YWVzLTI1Ni1nY206c3Nwdw%3D%3D@s.com:8388#n", "sspw"),
+                           ("ss://YWVzLTI1Ni1nY206c3Nwdzc4QHMuY29tOjgzODg%3D#n", "sspw78")):
+        assert parse(link, "t")["settings"] == {
+            "address": "s.com", "port": 8388, "method": "aes-256-gcm", "password": password}, link
     # 2022 ciphers with 4 base64 keys - colons separate the keys in both the
     # URI and the JSON; Xray's client splits on ':' to get the per-user keys.
     k1 = base64.b64encode(b"\x00" * 32).decode()   # 44 chars
