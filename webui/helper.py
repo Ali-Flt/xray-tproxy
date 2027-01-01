@@ -215,9 +215,15 @@ def warp_facts():
         return None
 
 
+def answers(url, port):
+    return not run("curl", "-s", "-m", "6", "-o", "/dev/null", "-x", "socks5h://127.0.0.1:%d" % port,
+                   "--", url).returncode
+
+
 def broken_link(chain, x):
     """"before" or "after" when WARP there does not answer: a page is asked for
-    through it alone, and the answer is good for a while."""
+    through it, and the result is good for a while. After the proxies the way to
+    WARP goes through them, so it is named only while they answer on their own."""
     side = next((side for side in sub2xray.LINKS if chain[side] != "off"), "")
     start = x["ActiveEnterTimestampMonotonic"]
     # just after a start the balancer has no test results, and blocks
@@ -231,9 +237,12 @@ def broken_link(chain, x):
                 url = json.load(f)["burstObservatory"]["pingConfig"]["destination"]
         except (OSError, ValueError, KeyError, TypeError):
             return ""
-        failed = run("curl", "-s", "-m", "6", "-o", "/dev/null", "-x",
-                     "socks5h://127.0.0.1:%d" % sub2xray.TEST_PORT, url).returncode
-        last = {"start": start, "at": time.time(), "broken": bool(failed)}
+        # the page's user and xray can write this file, and curl would read an option
+        if not str(url).startswith(("http://", "https://")):
+            return ""
+        broken = not answers(url, sub2xray.TEST_PORT) and \
+            (side == "before" or answers(url, sub2xray.POOL_TEST_PORT))
+        last = {"start": start, "at": time.time(), "broken": broken}
         sub2xray.replace_file(LINKTEST, json.dumps(last), 0o600)
     return side if last["broken"] else ""
 
@@ -1559,9 +1568,34 @@ def selftest():
         assert ask({"op": "status"})["broken"] == "before"
         ok("a page that does not come through WARP names it as the broken link")
 
+        # the helper takes no option for curl from a file others can write (AGENTS.md)
+        routing_file = box + "/etc/xray/conf/10-routing.json"
+        routing = read(routing_file)
+        for url, asks in (("-K/tmp/options", 0), ("https://example.com/generate_204", 1)):
+            with open(routing_file, "w") as f:
+                json.dump(dict(routing, burstObservatory={"pingConfig": {"destination": url}}), f)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(box + "/run/xray-ui-link.json")
+            state(units=on_units(), loaded=True)
+            ask({"op": "status"})
+            curls = [c for c in calls() if c.startswith("curl ")]
+            assert len(curls) == asks and all(c.endswith(" -- " + url) for c in curls), curls
+        ok("only a web address reaches curl, and after --")
+
         state(units=on_units(), loaded=True)
         assert links(before="off", after="warp")["ok"]
         assert dialers(pool_file) == {None} and read(extra)["outbounds"][0]["tag"] == "after"
+        # no proxy answers either, so WARP is not the broken link (the approved plan names it)
+        routing = dict(read(routing_file), burstObservatory={"pingConfig": {"destination": "http://example.com/204"}})
+        with open(routing_file, "w") as f:
+            json.dump(routing, f)
+        os.remove(box + "/run/xray-ui-link.json")
+        state(units=on_units(), loaded=True, fails=["curl"])
+        assert ask({"op": "status"})["broken"] == ""
+        assert [c.split()[-3] for c in calls() if c.startswith("curl ")] == \
+            ["socks5h://127.0.0.1:2083", "socks5h://127.0.0.1:2085"], calls()
+        ok("while no proxy answers, WARP after them is not blamed")
+        state(units=on_units(), loaded=True)
         assert links(after="off")["ok"] and not os.path.exists(extra)
         assert ask({"op": "unwarp"}) == {"ok": True} and not os.path.exists(identity_file)
         assert ask({"op": "warp", "way": "quic"})["error"] == "Unknown request."

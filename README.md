@@ -135,7 +135,7 @@ Nothing is fetched from MahsaNG's server, and no key or ID of its app is used.
 ### Routing switch and listed sites
 
 The switch changes two rules in `10-routing.json` together: the one for `dns-direct` and the one for the `tcp,udp` network.
-Both say `"outboundTag": "direct"` for only the listed sites, and `"balancerTag": "lb"` for everything.
+Both say `"outboundTag": "direct"` for only the listed sites, and `"balancerTag": "lb"` for everything, or `"outboundTag": "after"` while [WARP](#warp) is after the proxies.
 With only the listed sites, their names are looked up through the proxies and every other name directly.
 While everything uses the proxies, a `dns-nodes` DNS server and its rule look up the host names of the proxy servers and subscriptions directly.
 Without them a router with its own DNS service could not find the proxies, and would stay offline.
@@ -189,11 +189,11 @@ It is Xray's own WARP, so nothing else is installed.
 | Before the proxies | home, WARP, proxy, site | your provider sees only Cloudflare |
 | After the proxies | home, proxy, WARP, site | the owner of a proxy sees only Cloudflare, and Cloudflare sees which sites you open |
 
-First press **Get one from Cloudflare**.
+First turn WARP on, before or after the proxies, and press **Get one from Cloudflare**.
 Only then does the router ask Cloudflare for an identity, and pressing it accepts [Cloudflare's terms](https://www.cloudflare.com/application/terms/) for it.
 Those terms are written for Cloudflare's own app and name no other program, so Cloudflare may stop it working.
 If Cloudflare's address is blocked where you are, add `cloudflareclient.com` to the listed sites and apply first.
-Then turn WARP on and press **Test and apply**.
+Then press **Test and apply**.
 
 The identity is made for UDP (WireGuard), or with **Over TCP** on for a network that blocks UDP (MASQUE, which needs `openssl` on the router and Xray 26.11.9 or newer).
 To change between the two, turn WARP off, apply, press **Remove** and get a new one.
@@ -206,7 +206,8 @@ UDP goes through only if the proxy carries it.
 
 When WARP does not answer, the sites that use the proxies stop, and nothing goes around it.
 The page says so, with a button that turns WARP off.
-It asks for the test page through WARP itself, on `127.0.0.1:2083`, so the note can take half a minute to appear.
+It asks for the test page through WARP, on `127.0.0.1:2083`, so the note can take half a minute to appear.
+With WARP after the proxies the way there goes through them, so while they do not answer either, on `127.0.0.1:2085`, the page does not blame WARP.
 While WARP before the proxies is down every proxy fails its test, and a refresh deletes none of them.
 
 The identity is kept in `/etc/xray/warp.json`, which only root reads, and its key is also in `20-chain.json` in the confdir, which root and xray read.

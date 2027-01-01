@@ -1182,9 +1182,6 @@ def routing_conf(probe_interval, mode, domains, strategy="leastPing"):
 # xray waits after every piece, which costs seconds with the same numbers, so it
 # takes two stacked masks: the first cuts the hello into pieces and sends them
 # as one write, the second cuts that write and waits between the parts.
-LINKS = {"before": "off", "after": "off"}
-WARP_TAG, AFTER_TAG, VIA_POOL = "warp", "after", "via-pool"
-AFTER_IN, TEST_IN, TEST_PORT = "after-in", "link-test", 2083
 FRAGMENT = {"on": False, "length": "10-20", "pieces": "10-20", "wait": "10-20"}
 
 
@@ -1283,6 +1280,12 @@ def fragment(ob, setting):
 # sent to the balancer goes to "after" instead, which reaches the balancer again
 # through a loopback outbound. One identity cannot be in both places.
 
+LINKS = {"before": "off", "after": "off"}
+WARP_TAG, AFTER_TAG, VIA_POOL, AFTER_IN = "warp", "after", "via-pool", "after-in"
+# The page's test inbounds: one through WARP, one through the proxies alone.
+TEST_IN, TEST_PORT = "link-test", 2083
+POOL_TEST_IN, POOL_TEST_PORT = "pool-test", 2085
+
 def private_host(host):
     """A proxy on your own network, which WARP cannot reach."""
     try:
@@ -1291,14 +1294,35 @@ def private_host(host):
         return str(host).lower().endswith((".lan", ".local", ".home.arpa"))
 
 
+def behind_warp(stream, on):
+    """Stream settings whose connections dial through WARP, or no longer do.
+    XHTTP may download over a second one, with a sockopt of its own."""
+    stream = dict(stream)
+    sockopt = {k: v for k, v in stream.pop("sockopt", {}).items() if (k, v) != ("dialerProxy", WARP_TAG)}
+    if on:
+        sockopt.setdefault("dialerProxy", WARP_TAG)
+    if sockopt:
+        stream["sockopt"] = sockopt
+    for name in ("xhttpSettings", "splithttpSettings"):
+        if name in stream:
+            stream[name] = download_behind_warp(stream[name], on)
+    return stream
+
+
+def download_behind_warp(xhttp, on):
+    if "extra" in xhttp:        # xray reads these in place of the ones beside it
+        return {**xhttp, "extra": download_behind_warp(xhttp["extra"], on)}
+    if "downloadSettings" in xhttp:
+        return {**xhttp, "downloadSettings": behind_warp(xhttp["downloadSettings"], on)}
+    return xhttp
+
+
 def unchained(ob):
     """The outbound as it was before chained() touched it."""
     ob = unfragmented(ob)
-    sockopt = ob.get("streamSettings", {}).get("sockopt", {})
-    if sockopt.get("dialerProxy") != WARP_TAG:
+    if "streamSettings" not in ob:
         return ob
-    sockopt = {k: v for k, v in sockopt.items() if k != "dialerProxy"}
-    return {**ob, "streamSettings": {**ob["streamSettings"], "sockopt": sockopt}}
+    return {**ob, "streamSettings": behind_warp(ob["streamSettings"], False)}
 
 
 def chained(ob, chain):
@@ -1310,7 +1334,7 @@ def chained(ob, chain):
     ss = ob.get("streamSettings", {})
     if private_host(server_settings(ob).get("address", "")) or ss.get("sockopt", {}).get("dialerProxy"):
         return ob
-    return {**ob, "streamSettings": {**ss, "sockopt": {**ss.get("sockopt", {}), "dialerProxy": WARP_TAG}}}
+    return {**ob, "streamSettings": behind_warp(ss, True)}
 
 
 def warp_path(outdir):
@@ -1357,7 +1381,7 @@ def warp_outbound(identity, before):
 
 def chain_conf(chain, identity):
     """20-chain.json, or None while nothing stands before or after the proxies.
-    The test inbound is for the web page, which asks the link itself for a page."""
+    The test inbounds are for the web page, which asks for a page through them."""
     if all(chain[side] == "off" for side in LINKS):
         return None
     if identity is None:
@@ -1365,8 +1389,9 @@ def chain_conf(chain, identity):
     outbounds = [warp_outbound(identity, chain["before"] == "warp")]
     if chain["after"] != "off":
         outbounds.append({"tag": VIA_POOL, "protocol": "loopback", "settings": {"inboundTag": AFTER_IN}})
-    return {"inbounds": [{"tag": TEST_IN, "listen": "127.0.0.1", "port": TEST_PORT, "protocol": "socks",
-                          "settings": {"auth": "noauth"}}],
+    tests = [(TEST_IN, TEST_PORT)] + ([(POOL_TEST_IN, POOL_TEST_PORT)] if chain["after"] != "off" else [])
+    return {"inbounds": [{"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "socks",
+                          "settings": {"auth": "noauth"}} for tag, port in tests],
             "outbounds": outbounds}
 
 
@@ -1383,7 +1408,7 @@ def route_chain(conf, chain):
     """Point the rules that send to the proxies at what stands after them, or
     back at the balancer."""
     rules = conf["routing"]["rules"]
-    rules[:] = [r for r in rules if r.get("inboundTag") not in ([AFTER_IN], [TEST_IN])]
+    rules[:] = [r for r in rules if r.get("inboundTag") not in ([AFTER_IN], [TEST_IN], [POOL_TEST_IN])]
     for rule in rules:
         if rule.get("outboundTag") == AFTER_TAG:
             del rule["outboundTag"]
@@ -1394,6 +1419,7 @@ def route_chain(conf, chain):
                 del rule["balancerTag"]
                 rule["outboundTag"] = AFTER_TAG
         rules.insert(0, {"type": "field", "inboundTag": [AFTER_IN], "balancerTag": "lb"})
+        rules.insert(1, {"type": "field", "inboundTag": [POOL_TEST_IN], "balancerTag": "lb"})
     link = AFTER_TAG if chain["after"] != "off" else WARP_TAG if chain["before"] != "off" else None
     if link:
         rules.insert(0, {"type": "field", "inboundTag": [TEST_IN], "outboundTag": link})
@@ -3042,6 +3068,7 @@ def _selftest():
     _selftest_off()
     _selftest_fragment()
     _selftest_chain()
+    _selftest_warp_download()
     _selftest_free()
 
     # ---- export reads the confdir, which is what a prune leaves behind ---
@@ -3349,7 +3376,7 @@ def _selftest_chain():
 
         set_chain(d, {"on": False}, {"before": "off", "after": "warp"})
         assert set(dialers().values()) == {None}, dialers()
-        assert "lb" not in sent_to()[2:] and sent_to()[:2] == ["after", "lb"], sent_to()
+        assert "lb" not in sent_to()[3:] and sent_to()[:3] == ["after", "lb", "lb"], sent_to()
         chain = json.loads(read(CHAIN_CONF))["outbounds"]
         assert [(o["tag"], o["protocol"]) for o in chain] == [("after", "wireguard"), ("via-pool", "loopback")]
         # the switch between listed sites and everything keeps sending through WARP
@@ -3359,7 +3386,7 @@ def _selftest_chain():
                     replace_file(path, text)
             assert ("direct" == json.loads(read(ROUTING))["routing"]["rules"][-1]["outboundTag"]) == (mode == "listed")
         run("init", "--force")
-        assert sent_to()[:2] == ["after", "lb"] and sent_to()[-2] == "after", sent_to()
+        assert sent_to()[:3] == ["after", "lb", "lb"] and sent_to()[-2] == "after", sent_to()
 
         with open(box + "/warp.json", "w") as f:
             json.dump(dict(identity, way="tcp"), f)
@@ -3374,6 +3401,21 @@ def _selftest_chain():
         set_chain(d, links={"after": "off"})
         assert not os.path.exists(os.path.join(d, CHAIN_CONF))
         assert (read(ROUTING), read("50-pool-main-01.json"), run("export")) == plain
+
+
+def _selftest_warp_download():
+    """"Every proxy dials through WARP" (the approved plan), the second
+    connection XHTTP downloads over included, wherever its settings are."""
+    down = {"address": "down.example", "port": 443, "network": "xhttp", "security": "tls"}
+    for xhttp in ({"downloadSettings": down}, {"extra": {"downloadSettings": down}},
+                  {"downloadSettings": dict(down, sockopt={"mark": 2})}):
+        ob = parse("vless://u@up.example:443?security=tls&type=xhttp", "prox-manual-split")
+        ob["streamSettings"]["xhttpSettings"] = xhttp
+        on = chained(ob, {"before": "warp", "after": "off", "fragment": FRAGMENT})
+        got = on["streamSettings"]["xhttpSettings"]
+        got = got.get("extra", got)["downloadSettings"]
+        assert got["sockopt"]["dialerProxy"] == "warp", on
+        assert unchained(on) == ob, unchained(on)
 
 
 def _selftest_free():
@@ -3483,6 +3525,33 @@ def _selftest_free():
         assert "bad.example" in first and first - {"bad.example"} < again, (first, again)
 
 
+def _selftest_xray_warp(xray, d):
+    """The same confdir with WARP before and after, as WireGuard and, where this
+    xray has MASQUE, over TCP."""
+    def openssl(*args, stdin=None):
+        return subprocess.run(["openssl", *args], input=stdin, capture_output=True, check=True).stdout
+
+    private = openssl("genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256")
+    public = openssl("pkey", "-pubout", "-outform", "DER", stdin=private)
+    key = base64.b64encode(bytes(range(32))).decode()
+    base = {"endpoint": "162.159.192.5", "port": 2408, "reserved": [1, 2, 3],
+            "address": ["172.16.0.2/32", "2606:4700:110:8a36::2/128"]}
+    identities = (dict(base, way="udp", privateKey=key, peer=key),
+                  dict(base, way="tcp", privateKey=private.decode(), peer=base64.b64encode(public).decode()))
+    for identity in identities:
+        with open(warp_path(d), "w") as f:
+            json.dump(identity, f)
+        for side in LINKS:
+            with contextlib.redirect_stderr(io.StringIO()):
+                set_chain(d, links=dict.fromkeys(LINKS, "off") | {side: "warp"})
+            r = subprocess.run([xray, "-test", "-confdir", d], text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if identity["way"] == "tcp" and "unknown transport protocol: masque" in r.stdout:
+                print("note: this xray has no MASQUE, so WARP over TCP was not loaded", file=sys.stderr)
+                return
+            assert r.returncode == 0, (identity["way"], side, r.stdout[-2000:])
+
+
 def _selftest_xray(xray):
     """Hand a real xray one confdir with every link type this file writes."""
     uid, key = str(uuid.UUID(int=1)), base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
@@ -3536,7 +3605,8 @@ def _selftest_xray(xray):
             write_pool(d, "real", outbounds, 0)
             r = subprocess.run([xray, "-test", "-confdir", d], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        assert r.returncode == 0, r.stdout[-2000:]
+            assert r.returncode == 0, r.stdout[-2000:]
+            _selftest_xray_warp(xray, d)
         # Kept on purpose: older xray ignores the "firewall" that replaces both.
         kept = ("This feature finalRules is deprecated",
                 'This feature "blackhole" outbound is deprecated')

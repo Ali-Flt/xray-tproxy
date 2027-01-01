@@ -16,7 +16,7 @@ p{margin:0;max-width:72ch}.m,small{color:var(--mut)}small{font-size:12.5px}
 button{font:500 14px/1.3 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 12px;cursor:pointer;min-height:34px}
 button:not(:disabled):hover{background:var(--s2)}button:disabled{color:var(--idle);cursor:default}
 button.go{background:var(--ink);color:var(--s);border-color:var(--ink)}button.go:not(:disabled):hover{background:var(--ink)}button.go:disabled{background:var(--idle);border-color:var(--idle);color:var(--s)}
-button.q{background:none;border-color:transparent;color:var(--mut);padding:5px 8px;min-height:30px}button.q:hover{color:var(--ink)}
+button.q{background:none;border-color:transparent;color:var(--mut);padding:5px 8px;min-height:30px}button.q:hover{color:var(--ink)}button.q:disabled{color:var(--idle)}
 :focus-visible{outline:2px solid var(--px);outline-offset:2px}
 input,select,textarea{font:14px/1.4 system-ui,sans-serif;color:var(--ink);background:var(--s);border:1px solid var(--ln);border-radius:5px;padding:7px 10px;width:100%;max-width:100%;min-height:34px}
 textarea{min-height:92px;resize:vertical;font:12.5px/1.5 ui-monospace,monospace}
@@ -107,6 +107,7 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
  .set{grid-template-columns:minmax(0,1fr)}#groups{display:none}.set>select{display:block}
  .fld{grid-template-columns:minmax(0,1fr)}.fld .v{grid-column:1;grid-row:auto;margin-top:5px;justify-content:flex-start}
  .fld.sl{grid-template-columns:minmax(0,1fr) auto}.fld.sl .v{grid-column:2;grid-row:1/span 3;margin:0;justify-content:flex-end}
+ #warpremove{margin-inline-start:-9px}
  #identity>.fld:first-child{grid-template-columns:minmax(0,1fr)}#identity>.fld:first-child .v{grid-column:1;grid-row:auto;margin-top:5px;justify-content:flex-start}
  main{padding:12px}section{padding:13px}.hd{padding:10px 12px 0}nav{padding:4px 4px 0}.pend{padding:11px 12px}
  .add select{width:100%}
@@ -1433,8 +1434,9 @@ document.addEventListener("click", e => {
   }
   if (b.id === "warpoff") turnOff();
   if (b.id === "warptcp") { S.tcp = !S.tcp; draw(); }
-  if (b.id === "warpget") act({op: "warp", way: S.tcp ? "tcp" : "udp"}, "This router has its own WARP identity now.");
-  if (b.id === "warpremove") act({op: "unwarp"}, "The WARP identity is removed from this router.");
+  // the answer is said at the top, far above these buttons on a phone
+  if (b.id === "warpget") act({op: "warp", way: S.tcp ? "tcp" : "udp"}, "This router has its own WARP identity now.").then(() => scrollTo(0, 0));
+  if (b.id === "warpremove") act({op: "unwarp"}, "The WARP identity is removed from this router.").then(() => scrollTo(0, 0));
   if (b.id === "warpbefore" || b.dataset.after) {
     const s = S.status, now = linksNow(s);
     if (b.dataset.after) S.draft.links.after = b.dataset.after;
