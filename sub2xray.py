@@ -1198,8 +1198,8 @@ def span(text, lowest):
 
 
 def check_links(chain):
-    if any(chain[side] not in ("off", "warp") for side in LINKS):
-        raise Refusal("Before and after the proxies can each be off or warp.")
+    if chain["before"] not in ("off", "warp") or chain["after"] not in ("off", "warp", "psiphon"):
+        raise Refusal("Before the proxies can be off or warp, and after them off, warp or psiphon.")
     if all(chain[side] == "warp" for side in LINKS):
         raise Refusal("WARP works in one place: before the proxies or after them.")
 
@@ -1275,16 +1275,21 @@ def fragment(ob, setting):
     return {**ob, "streamSettings": {**ss, "finalmask": mask}}
 
 
-# ---- WARP before or after the proxies ---------------------------------------
-# Before: every proxy dials through the "warp" outbound. After: what the rules
-# sent to the balancer goes to "after" instead, which reaches the balancer again
-# through a loopback outbound. One identity cannot be in both places.
+# ---- what stands before and after the proxies -------------------------------
+# Before: WARP, which every proxy dials through. After: WARP or Psiphon. What the
+# rules sent to the balancer goes to the "after" outbound instead, and comes back
+# to the balancer at after-in: WARP's through a loopback outbound, Psiphon's
+# client through an inbound, while its "after" leaves through the tun device of
+# xray-psiphon-net.service. One WARP identity cannot be in both places.
 
 LINKS = {"before": "off", "after": "off"}
 WARP_TAG, AFTER_TAG, VIA_POOL, AFTER_IN = "warp", "after", "via-pool", "after-in"
-# The page's test inbounds: one through WARP, one through the proxies alone.
+# The page's test inbounds: one through what stands before or after the proxies,
+# one through the proxies alone.
 TEST_IN, TEST_PORT = "link-test", 2083
 POOL_TEST_IN, POOL_TEST_PORT = "pool-test", 2085
+PSIPHON_DEVICE = "psiphon0"    # also in the xray-psiphon units and psiphon/run.py
+PSIPHON_PORT = 2084            # also in psiphon/run.py
 
 def private_host(host):
     """A proxy on your own network, which WARP cannot reach."""
@@ -1379,19 +1384,29 @@ def warp_outbound(identity, before):
             "streamSettings": stream}
 
 
+def psiphon_outbound():
+    # finalRules as on "direct": xray otherwise blocks private addresses for peers
+    return {"tag": AFTER_TAG, "protocol": "freedom", "settings": {"finalRules": [{"action": "allow"}]},
+            "streamSettings": {"sockopt": {**SOCKOPT, "interface": PSIPHON_DEVICE, "domainStrategy": "UseIPv4"}}}
+
+
 def chain_conf(chain, identity):
     """20-chain.json, or None while nothing stands before or after the proxies.
     The test inbounds are for the web page, which asks for a page through them."""
     if all(chain[side] == "off" for side in LINKS):
         return None
-    if identity is None:
+    if identity is None and "warp" in (chain["before"], chain["after"]):
         raise Refusal("Get a WARP identity first.")
-    outbounds = [warp_outbound(identity, chain["before"] == "warp")]
-    if chain["after"] != "off":
-        outbounds.append({"tag": VIA_POOL, "protocol": "loopback", "settings": {"inboundTag": AFTER_IN}})
-    tests = [(TEST_IN, TEST_PORT)] + ([(POOL_TEST_IN, POOL_TEST_PORT)] if chain["after"] != "off" else [])
+    inbounds = [(TEST_IN, TEST_PORT)] + ([(POOL_TEST_IN, POOL_TEST_PORT)] if chain["after"] != "off" else [])
+    outbounds = [warp_outbound(identity, True)] if chain["before"] == "warp" else []
+    if chain["after"] == "warp":
+        outbounds += [warp_outbound(identity, False),
+                      {"tag": VIA_POOL, "protocol": "loopback", "settings": {"inboundTag": AFTER_IN}}]
+    elif chain["after"] == "psiphon":
+        outbounds.append(psiphon_outbound())
+        inbounds.append((AFTER_IN, PSIPHON_PORT))
     return {"inbounds": [{"tag": tag, "listen": "127.0.0.1", "port": port, "protocol": "socks",
-                          "settings": {"auth": "noauth"}} for tag, port in tests],
+                          "settings": {"auth": "noauth"}} for tag, port in inbounds],
             "outbounds": outbounds}
 
 
@@ -3074,6 +3089,7 @@ def _selftest():
     _selftest_off()
     _selftest_fragment()
     _selftest_chain()
+    _selftest_psiphon()
     _selftest_warp_download()
     _selftest_free()
 
@@ -3424,6 +3440,64 @@ def _selftest_warp_download():
         assert unchained(on) == ob, unchained(on)
 
 
+def _selftest_psiphon():
+    """Psiphon after the proxies, as asked: what used the proxies goes through it,
+    in both positions of the routing switch, its own connection takes a proxy by a
+    rule above every rule for sites, WARP can stand before the proxies beside it,
+    init --force keeps it, and turning it off leaves nothing behind."""
+    with tempfile.TemporaryDirectory() as box:
+        d = box + "/conf"
+        os.mkdir(d)
+        inbound = {"tproxy_port": 12345, "proxy_listen": "127.0.0.1", "proxy_port": 2080,
+                   "vless": "", "loglevel": "warning", "access_log": "none"}
+
+        def routing():
+            return read_conf(os.path.join(d, ROUTING))
+
+        def sent_to():
+            return [r.get("outboundTag") or r["balancerTag"] for r in routing()["routing"]["rules"]]
+
+        write_scaffold(d, "3m", "selective", DEFAULT_DOMAINS, inbound, False)
+        plain = routing()
+        set_chain(d, links={"after": "psiphon"})
+        on = routing()
+        assert on["routing"]["balancers"] == plain["routing"]["balancers"]
+        # the page's two tests, and between them Psiphon's own connection
+        assert sent_to()[:3] == ["after", "lb", "lb"] and "lb" not in sent_to()[3:], sent_to()
+        assert {"type": "field", "inboundTag": [AFTER_IN], "balancerTag": "lb"} in on["routing"]["rules"][:3]
+        extra = read_conf(os.path.join(d, CHAIN_CONF))
+        assert [o["tag"] for o in extra["outbounds"]] == [AFTER_TAG]
+        # written out: psiphon/run.py and the units name the device and the port too
+        assert extra["outbounds"][0]["streamSettings"]["sockopt"]["interface"] == "psiphon0"
+        assert [i["port"] for i in extra["inbounds"] if i["tag"] == "after-in"] == [2084]
+        assert {i["listen"] for i in extra["inbounds"]} == {"127.0.0.1"}
+        for mode in ("all", "listed"):
+            with contextlib.redirect_stderr(io.StringIO()):
+                for path, text in routing_change(d, box + "/none", mode, [], []).items():
+                    replace_file(path, text)
+            assert ("direct" == sent_to()[-1]) == (mode == "listed") and "lb" not in sent_to()[3:], sent_to()
+        with contextlib.redirect_stderr(io.StringIO()):
+            write_scaffold(d, "3m", "selective", DEFAULT_DOMAINS, inbound, True)
+        assert routing() == on, "init --force lost Psiphon"
+        with open(box + "/warp.json", "w") as f:
+            json.dump({"way": "udp", "privateKey": base64.b64encode(bytes(32)).decode(), "address": ["172.16.0.2/32"],
+                       "peer": base64.b64encode(bytes([1]) * 32).decode(), "endpoint": "162.159.192.5",
+                       "port": 2408, "reserved": [1, 2, 3]}, f)
+        set_chain(d, links={"before": "warp"})
+        extra = read_conf(os.path.join(d, CHAIN_CONF))
+        assert [(o["tag"], o["protocol"]) for o in extra["outbounds"]] == [("warp", "wireguard"), ("after", "freedom")]
+        assert routing() == on
+        # the plan asks for Psiphon after the proxies only
+        try:
+            set_chain(d, links={"before": "psiphon"})
+            assert False, "Psiphon went before the proxies"
+        except Refusal:
+            pass
+        assert routing() == on
+        set_chain(d, links={"before": "off", "after": "off"})
+        assert routing() == plain and not os.path.exists(os.path.join(d, CHAIN_CONF))
+
+
 def _selftest_free():
     """Free lists, as asked for: one limit for all of them together, the proxies
     that stayed in the pool are kept and the room left is filled with new ones,
@@ -3533,7 +3607,7 @@ def _selftest_free():
 
 def _selftest_xray_warp(xray, d):
     """The same confdir with WARP before and after, as WireGuard and, where this
-    xray has MASQUE, over TCP."""
+    xray has MASQUE, over TCP, and with Psiphon after, alone and behind WARP."""
     def openssl(*args, stdin=None):
         return subprocess.run(["openssl", *args], input=stdin, capture_output=True, check=True).stdout
 
@@ -3547,15 +3621,15 @@ def _selftest_xray_warp(xray, d):
     for identity in identities:
         with open(warp_path(d), "w") as f:
             json.dump(identity, f)
-        for side in LINKS:
+        for before, after in (("warp", "off"), ("off", "warp"), ("off", "psiphon"), ("warp", "psiphon")):
             with contextlib.redirect_stderr(io.StringIO()):
-                set_chain(d, links=dict.fromkeys(LINKS, "off") | {side: "warp"})
+                set_chain(d, links={"before": before, "after": after})
             r = subprocess.run([xray, "-test", "-confdir", d], text=True,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if identity["way"] == "tcp" and "unknown transport protocol: masque" in r.stdout:
                 print("note: this xray has no MASQUE, so WARP over TCP was not loaded", file=sys.stderr)
                 return
-            assert r.returncode == 0, (identity["way"], side, r.stdout[-2000:])
+            assert r.returncode == 0, (identity["way"], before, after, r.stdout[-2000:])
 
 
 def _selftest_xray(xray):

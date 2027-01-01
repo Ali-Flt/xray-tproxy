@@ -1,7 +1,7 @@
 # xray-tproxy
 
 A transparent proxy for a host or a LAN. nftables captures traffic and hands it to one xray, which sends it out through a pool of subscription nodes behind a latency-picked balancer. A timer refreshes that pool, prunes whatever stops answering, and publishes the survivors; a container posts the list to Telegram when it changes.
-A web page on the router turns it on and off, manages the proxies, chooses what goes through them, can fragment their TLS hello or put Cloudflare's WARP before or after them, changes the other settings and shows what it is doing.
+A web page on the router turns it on and off, manages the proxies, chooses what goes through them, can fragment their TLS hello or put Cloudflare's WARP before or after them, can connect [Psiphon after them](#psiphon-after-the-proxies), changes the other settings and shows what it is doing.
 
 ## Setup
 
@@ -36,7 +36,7 @@ docker compose up -d
 A distro package of xray, such as Arch's `xray-bin`, has its own `xray.service` in `/usr/lib` and writes it again on every update.
 The one in `/etc` wins over it, so a package update leaves this project's settings in effect.
 
-To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page, its account and the unit drop-ins the page wrote, leaving a package's own `xray.service` alone and keeping your confdir, the published list, the proxies you turned off, the fragmentation setting, the WARP identity, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
+To remove it: `sudo ./uninstall.sh` stops the services and unloads the capture, then removes the web page and Psiphon's service and client, their accounts and the unit drop-ins the page wrote, leaving a package's own `xray.service` alone and keeping your confdir, the published list, the proxies you turned off, the fragmentation setting, the WARP identity, Psiphon's settings file, WireGuard's keys and the page's password and certificate. `--purge` deletes those and the `xray` user too. It tears the ruleset and the policy route down **before** deleting the units, and stops with them intact if that did not work - their `ExecStopPost` is the only other thing that can unload the capture, and a half-removed one leaves the host with no network.
 
 > **The checkout has to stay where it is.** `/usr/local/bin/xray-refresh` and `/usr/local/bin/xray-ui-helper` are symlinks into it, and `refresh.sh` finds `alive.sh` and `sub2xray.py` beside itself.
 
@@ -64,7 +64,8 @@ The page can:
 - add sites to the list and remove them
 - turn fragmentation of the proxies' TLS hello on and off, and change its numbers
 - put WARP before the proxies or after them
-- show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer) and `xray-refresh`
+- connect Psiphon after the proxies and choose its country
+- show the status and the log of `xray`, `xray-nftables`, `xray-refresh.timer` (shown as xray-timer), `xray-refresh` and, while Psiphon is on, `xray-psiphon`
 - change every other setting on its Settings page
 
 A log is shown unredacted, and xray's errors can quote a user ID or a key.
@@ -145,7 +146,7 @@ The list is `domains.txt`; the page keeps its comments.
 The page edits `10-routing.json` value by value, so other hand edits stay.
 The files in the confdir must be plain JSON, without comments.
 
-Changes to proxies, sites, the switch, fragmentation and WARP wait at the bottom of the page until you press **Test and apply**.
+Changes to proxies, sites, the switch, fragmentation, WARP and Psiphon wait at the bottom of the page until you press **Test and apply**.
 The page tests them on a copy first, and refuses a bad one with a reason, changing nothing.
 Then it restarts xray, so open connections drop for a few seconds; a change only to a proxy that is off needs no restart.
 If xray does not start listening, the old files are put back.
@@ -213,6 +214,43 @@ While WARP before the proxies is down every proxy fails its test, and a refresh 
 The identity is kept in `/etc/xray/warp.json`, which only root reads, and its key is also in `20-chain.json` in the confdir, which root and xray read.
 The page never shows it.
 The published links are the same with WARP on or off.
+
+### Psiphon after the proxies
+
+**Psiphon**, on the Routing page under After the proxies, sends whatever uses the proxies on through [Psiphon](https://psiphon.ca), as the MahsaNG app does.
+The owner of a proxy then sees only Psiphon, and Psiphon sees which sites you open.
+It is off until you turn it on.
+It carries TCP and UDP; QUIC stays blocked, as without it.
+
+It needs two things this repository does not hold:
+
+1. Psiphon's client. `sudo ./psiphon/build.sh` builds it with Docker from a pinned release of [psiphon-tunnel-core](https://github.com/Psiphon-Labs/psiphon-tunnel-core).
+2. A settings file, added with **Add file** on the page. It is a JSON object for Psiphon's console client, with at least `PropagationChannelId` and `SponsorId`, and the addresses and keys of a server list.
+
+Psiphon publishes no such file for other software.
+[Psiphon Forge](https://forge.psiphon.ca) issues one.
+Community projects such as [psiphon-docker](https://github.com/swarupsengupta2007/psiphon-docker) ship one that carries the IDs of Psiphon's own apps.
+[Psiphon's terms](https://psiphon.ca/en/license.html) allow only its own apps, so using such a file is your decision, and Psiphon may block it.
+
+The file is kept in `/etc/xray/psiphon/`, which only root and the `xray-psiphon` account can read.
+The page never shows it, and the log holds none of its words.
+Server entries that came with the file go in `server_entries.txt` beside it, which you put there by hand.
+Some settings are always overridden: the client dials through the proxies, opens no local proxy and writes no diagnostics.
+
+How it is connected:
+
+- `xray-psiphon` runs the client on a tun device, `psiphon0`. Its account has no rights and may open connections to this host only, so its one way out is xray.
+- `xray-psiphon-net` makes the device and a route that only what is bound to it uses. While Psiphon is on, `xray` requires it.
+- `/etc/xray/chain.json` records `"after": "psiphon"`. The rules in `10-routing.json` that sent to the balancer `lb` send to the outbound `after` instead, which is bound to the device.
+- The client reaches the proxies at the inbound `after-in`, on `127.0.0.1:2084`, and a rule above every rule for sites gives that to `lb`. `20-chain.json` holds this inbound, the outbound, and the inbounds on `127.0.0.1:2083` and `127.0.0.1:2085` through which the page tests the link, as for [WARP](#warp).
+
+WARP can stand before the proxies while Psiphon is after them; after them there is room for one of the two.
+
+When Psiphon is not connected, what would go through it stops, and nothing goes around it ([but for one case on an older Xray](#xray-core-versions)).
+The page says so, after the same test as for WARP, and offers to turn it off.
+A refresh and an xray restart drop the tunnel, and the client starts again with xray.
+Psiphon applies to everything that used the proxies: the listed sites or everything, Telegram and the proxied name lookups.
+The published list and the tests of the proxies are unchanged.
 
 ### Settings
 
@@ -328,7 +366,7 @@ sudo -E WG_ENDPOINT=vpn.example:51820 ./wg-peer.sh add phone   # wireguard peer 
 
 `WG_ENDPOINT` and the other `WG_` values that you do not give are read from `/etc/xray/wg-peer.env`.
 
-Every script has `--help` and a hermetic `selftest` that needs no service and no network. The two services have a test of their own, `systemd/selftest.sh`, which needs Docker.
+Every script but `psiphon/build.sh` has `--help` and a hermetic `selftest` that needs no service and no network. The `xray` and `xray-nftables` services have a test of their own, `systemd/selftest.sh`, which needs Docker.
 
 ## Files
 
@@ -341,9 +379,10 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/conf/60-manual.json` | **you**, or the web page | your own proxies; never pruned or published |
 | `/etc/xray/disabled.json` | the web page | the proxies you turned off |
 | `/etc/xray/free.json` | `sub2xray free`, for `refresh.sh` | what the free lists offered and answered, and what is never published |
-| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation, and WARP before or after |
+| `/etc/xray/chain.json` | the web page | what is done to every proxy's connection: fragmentation, WARP before or after, or Psiphon after |
 | `/etc/xray/warp.json` | the web page | the WARP identity and its key |
-| `/etc/xray/conf/20-chain.json` | `sub2xray`, for the web page | the outbounds of WARP, while it is on |
+| `/etc/xray/conf/20-chain.json` | `sub2xray`, for the web page | the outbounds of WARP or the way into Psiphon and back, while either is on |
+| `/etc/xray/psiphon/` | the web page, and **you** for `server_entries.txt` | Psiphon's settings file and country |
 | `/etc/xray/conf/domains.txt` | **you**, or the web page | what is proxied, one matcher per line |
 | `/etc/xray/subscriptions.txt` | **you**, or the web page | `<pool-name> <url>` per line, with a third word `free` for a free list |
 | `/etc/xray/nftables.conf` | `install.sh` | the capture ruleset |
@@ -352,6 +391,7 @@ Every script has `--help` and a hermetic `selftest` that needs no service and no
 | `/etc/xray/ui/` | `install.sh`, and the web page | the web page's settings, password hash and certificate |
 | `/var/lib/xray/working.txt` | `refresh.sh` | the last settled export |
 | `/var/log/xray/` | `xray` | the connection log, if you name a file there; nothing rotates it, so empty it with `truncate -s 0` and never delete it, or xray cannot start; `uninstall.sh` leaves it |
+| `/usr/local/lib/xray-psiphon/` | `install.sh` and `psiphon/build.sh` | Psiphon's client and what runs it |
 
 ## Configuration
 
@@ -465,6 +505,9 @@ Xray 26.3.27 has no MASQUE, so WARP works there over UDP only.
 
 Xray 26.3.27 applies the two fragmentation entries in the opposite order.
 There fragmentation cuts the TLS hello into packets but not into TLS records, so a filter that joins the packets can still read it.
+
+Xray 26.3.27 only logs a failed bind to a device and then connects directly.
+There, if `psiphon0` is deleted by hand while Psiphon is on, what should go through Psiphon goes direct.
 
 Xray 26.3.27 ignores `ipsExcluded` in the WireGuard inbound.
 There a peer reaches a LAN server by its address, but not always by its name.

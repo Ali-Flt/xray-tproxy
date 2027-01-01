@@ -1,0 +1,31 @@
+[Unit]
+Description=Psiphon after the proxies
+Requires=xray-psiphon-net.service
+# A restart of xray drops the tunnel anyway, and the client can take minutes to
+# notice. So it starts again with xray.
+PartOf=xray.service
+After=xray-psiphon-net.service xray.service
+StartLimitIntervalSec=0
+
+[Service]
+User=xray-psiphon
+ExecStart=/usr/bin/python3 /usr/local/lib/xray-psiphon/run.py
+Restart=always
+RestartSec=10s
+RuntimeDirectory=xray-psiphon
+StateDirectory=xray-psiphon
+StateDirectoryMode=0700
+
+# ⚠ Loopback only, so the sole way out is xray's inbound for it.
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+
+[Install]
+WantedBy=xray.service

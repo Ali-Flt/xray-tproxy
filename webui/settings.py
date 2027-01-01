@@ -115,11 +115,11 @@ TELEGRAM_KEYS = {"tid": ("telegram", "api_id"), "thash": ("telegram", "api_hash"
 # What the page shows and does not change, with why.
 FIXED = (
     ("Folders and files", "XRAY_CONFDIR, --outdir, REFRESH_SUBS, REFRESH_OUT, REFRESH_LOCK, WG_STATE, "
-     "WG_CONF_NAME, XRAY_CONF, TGPUSH_CONFIG, path, state, session, chain.json, warp.json",
+     "WG_CONF_NAME, XRAY_CONF, TGPUSH_CONFIG, path, state, session, chain.json, warp.json, /etc/xray/psiphon",
      "The page, the services and the container all find each other through them."),
     ("The account xray runs as", "XRAY_USER, User=, REFRESH_FETCH_USER",
      "The three must match, or xray captures its own traffic."),
-    ("Service names", "ALIVE_UNIT, ALIVE_SCOPE, XRAY_UNIT", "The page controls exactly these services."),
+    ("Service names", "ALIVE_UNIT, ALIVE_SCOPE, XRAY_UNIT, xray-psiphon", "The page controls exactly these services."),
     ("Container log size", "max-size, max-file", "Docker applies it only when the container is built again."),
 )
 ENV = {"limit": "REFRESH_LIMIT", "size": "REFRESH_SIZE", "curl": "REFRESH_CURL_TIMEOUT",

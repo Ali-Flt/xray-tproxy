@@ -40,7 +40,7 @@ CONFLOCK = ROOT + "/run/xray-conf.lock"     # shared with refresh.sh
 DISABLED = ROOT + "/etc/xray/disabled.json"         # proxies turned off
 CHAIN = ROOT + "/etc/xray/chain.json"               # what is done to every proxy
 IDENTITY = ROOT + "/etc/xray/warp.json"             # the WARP identity and its keys
-LINKTEST = ROOT + "/run/xray-ui-link.json"          # the last test of WARP's link
+LINKTEST = ROOT + "/run/xray-ui-link.json"          # the last test of the link
 PUBLISHED = ROOT + "/var/lib/xray/working.txt"
 ALIVE = os.path.join(settings.CHECKOUT, "alive.sh")
 FORMS = ("link", "json")
@@ -55,8 +55,19 @@ SITES = {"domain": NAME, "full": NAME, "geosite": r"[a-z0-9!@_.-]+",
 
 XRAY, NFT = "xray.service", "xray-nftables.service"
 TIMER, REFRESH = "xray-refresh.timer", "xray-refresh.service"
+PSIPHON, PSINET = "xray-psiphon.service", "xray-psiphon-net.service"
 LOGS = {"xray": XRAY, "xray-nftables": NFT,
-        "xray-refresh.timer": TIMER, "xray-refresh": REFRESH}
+        "xray-refresh.timer": TIMER, "xray-refresh": REFRESH, "xray-psiphon": PSIPHON}
+PSIDIR = ROOT + "/etc/xray/psiphon"          # root and xray-psiphon only
+PSICONF, PSIREGION = PSIDIR + "/psiphon.config", PSIDIR + "/region"
+PSICLIENT = ROOT + "/usr/local/lib/xray-psiphon/client"
+PSISTATE = ROOT + "/run/xray-psiphon/state"  # written by psiphon/run.py
+PSIGRACE = 60                               # seconds without a tunnel before the row is a fault
+# The countries the page offers; "" is whichever is fastest.
+REGIONS = ("", "AT", "CA", "DE", "NL", "GB", "US")
+XRAY_FAILED = "xray did not start with the change"
+
+
 
 
 def enabled(unit):
@@ -205,6 +216,36 @@ def chain_facts():
     return {"fragment": None, "before": "off", "after": "off", "chainProblem": problem}
 
 
+def psiphon_on():
+    return chain_facts()["after"] == "psiphon"
+
+
+def psiphon_facts():
+    """Psiphon's country and what it needs. Nothing from the settings file."""
+    region = (read_text(PSIREGION) or "").strip()
+    try:
+        added = clock(os.path.getmtime(PSICONF))
+    except OSError:
+        added = ""
+    return {"region": region, "added": added, "built": os.access(PSICLIENT, os.X_OK)}
+
+
+def psiphon_unit(on):
+    """Its row under Services."""
+    unit = show(PSIPHON, "ActiveState", "MemoryCurrent")
+    state = read_json(PSISTATE, {}) if unit["ActiveState"] == "active" else {}
+    since = state.get("since", 0)
+    if not on:
+        return "idle", "Paused while off"
+    if state.get("connected"):
+        memory = unit["MemoryCurrent"]
+        size = ", %d MB" % (int(memory) // 1000000) if memory.isdigit() else ""
+        return "ok", "Connected" + size
+    if state and time.time() - since < PSIGRACE:
+        return "idle", "Connecting"
+    return "bad", "No tunnel since " + clock(since) if since else "Not running"
+
+
 def warp_facts():
     """The identity without anything secret, or None."""
     try:
@@ -222,12 +263,12 @@ def answers(url, port):
 
 
 def broken_link():
-    """"before" or "after" when WARP there does not answer: a page is asked for
-    through it, and the result is good for a while. After the proxies the way to
-    WARP goes through them, so it is named only while they answer on their own."""
+    """"before" or "after" when what stands there does not answer: a page is asked
+    for through it, and the result is good for a while. What stands after the
+    proxies is reached through them, so it is named only while they answer on
+    their own; with WARP before them as well, WARP is named otherwise."""
     chain = chain_facts()
-    side = next((side for side in sub2xray.LINKS if chain[side] != "off"), "")
-    if not side:
+    if all(chain[side] == "off" for side in sub2xray.LINKS):
         return ""
     x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic")
     start = x["ActiveEnterTimestampMonotonic"]
@@ -245,11 +286,15 @@ def broken_link():
         # the page's user and xray can write this file, and curl would read an option
         if not str(url).startswith(("http://", "https://")):
             return ""
-        broken = not answers(url, sub2xray.TEST_PORT) and \
-            (side == "before" or answers(url, sub2xray.POOL_TEST_PORT))
+        broken = ""
+        if not answers(url, sub2xray.TEST_PORT):     # through the last link there is
+            if chain["after"] != "off" and answers(url, sub2xray.POOL_TEST_PORT):
+                broken = "after"
+            elif chain["before"] != "off":
+                broken = "before"
         last = {"start": start, "at": time.time(), "broken": broken}
         sub2xray.replace_file(LINKTEST, json.dumps(last), 0o600)
-    return side if last["broken"] else ""
+    return last["broken"] if chain.get(last["broken"]) not in (None, "off") else ""
 
 
 def status():
@@ -301,15 +346,17 @@ def status():
     quiet = re.search(r"REFRESH_QUIET=(\d+)", r["Environment"])
     mode, proxies = confdir_facts()
     chain = chain_facts()
-    units = [{"unit": u, "state": s, "text": text} for u, (s, text) in (
-        ("xray", xray), ("xray-nftables", capture),
-        ("xray-refresh.timer", timer), ("xray-refresh", refresh))]
+    rows = [("xray", xray), ("xray-nftables", capture),
+            ("xray-refresh.timer", timer), ("xray-refresh", refresh)]
+    if chain["after"] == "psiphon":
+        rows.insert(2, ("xray-psiphon", psiphon_unit(on)))
+    units = [{"unit": u, "state": s, "text": text} for u, (s, text) in rows]
     return {"host": socket.gethostname(), "on": on, "dead": dead, "units": units,
             "schedule": schedule, "every": every.group(1) if every else "",
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
             "mode": mode, "proxies": proxies, "freeKept": free_state().get("answered", 0),
-            **routing_facts(), **chain, "warp": warp_facts()}
+            **routing_facts(), **chain, "warp": warp_facts(), "psiphon": psiphon_facts()}
 
 
 def capture_port():
@@ -351,6 +398,11 @@ def turn_on():
                       "To see why, run xray -test -confdir /etc/xray/conf on the router.")
     run("systemctl", "reset-failed", XRAY, NFT)
     schedule = remembered()
+    # xray would require a device that is not there, so it is left off
+    if psiphon_on() and run("systemctl", "enable", "--now", PSINET).returncode:
+        run("systemctl", "disable", PSINET)
+        raise Refusal("Psiphon's device did not start, so the proxy stays off. Turn Psiphon off, "
+                      "or see journalctl -u xray-psiphon-net on the router.")
     systemctl("enable", XRAY, NFT)
     # systemd loads the capture along with xray; the second start is for a unit
     # file kept from an older install that does not ask for it.
@@ -358,6 +410,8 @@ def turn_on():
     up = listening()
     if up:
         systemctl("start", NFT)
+        if psiphon_on():
+            run("systemctl", "enable", "--now", PSIPHON)    # its row shows when it does not run
     if schedule:
         systemctl("enable", "--now", TIMER)
     if schedule is not None:
@@ -385,6 +439,9 @@ def turn_off():
     systemctl("stop", REFRESH)
     systemctl("disable", "--now", NFT)
     systemctl("disable", "--now", XRAY)
+    if psiphon_on():
+        systemctl("disable", "--now", PSIPHON)
+        systemctl("disable", "--now", PSINET)
     left = still_loaded()
     if left:
         raise Refusal("The capture is not fully removed: %s. See the logs." % ", ".join(left))
@@ -471,6 +528,10 @@ def change_copy(box, request):
         shutil.copy(CHAIN, chain)
     if os.path.exists(IDENTITY):
         shutil.copy(IDENTITY, sub2xray.warp_path(conf))
+    psiconf, region = box + "/psiphon.config", box + "/region"
+    for real, copy in ((PSICONF, psiconf), (PSIREGION, region)):
+        if os.path.exists(real):
+            shutil.copy(real, copy)
     state = box + "/wg"
     real = managed()
     copies = {path: state + path[len(settings.WG_STATE):] if path.startswith(settings.WG_STATE + "/")
@@ -529,8 +590,8 @@ def change_copy(box, request):
                          request["wg"]["name"])
 
     # Before the proxies below, which are written with it.
-    if request["fragment"] or request["links"]:
-        sub2xray.set_chain(conf, request["fragment"], request["links"])
+    if request["fragment"] or request["links"] or request["psiphon"]:
+        change_chain(conf, psiconf, region, request)
 
     subs = copies[settings.SUBS]
     if request["subs"] or request["unsub"]:
@@ -571,10 +632,46 @@ def change_copy(box, request):
             raise Refusal(why_refused(request["add"], env))
     if settings.CAPTURE in changes:
         settings.check_capture(box, copies[settings.CAPTURE])
-    for real, made in ((DISABLED, off), (CHAIN, chain)):
+    for real, made in ((DISABLED, off), (CHAIN, chain), (PSICONF, psiconf), (PSIREGION, region)):
         if read_text(real) != read_text(made):
             changes[real] = read_text(made)
     return changes
+
+
+def check_psiphon_config(text):
+    """Your settings file: never shown again, and no word of it in a refusal."""
+    try:
+        config = json.loads(text)
+        if not all(isinstance(config[key], str) and config[key] for key in ("PropagationChannelId", "SponsorId")):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise Refusal("That is not a Psiphon settings file. It is a JSON object with "
+                      "PropagationChannelId and SponsorId.")
+
+
+def change_chain(conf, psiconf, region, request):
+    """Fragmentation, what stands after the proxies, and Psiphon's settings
+    file ("" removes it) and country, on the copies."""
+    psiphon = dict(request["psiphon"])
+    text = psiphon.pop("config", None)
+    if text:
+        check_psiphon_config(text)
+        settings.put(psiconf, text)
+    elif text == "" and os.path.exists(psiconf):
+        os.remove(psiconf)
+    country = psiphon.get("region")
+    if country is not None:
+        if country not in REGIONS:
+            raise Refusal("Psiphon's country is one from the list, or empty.")
+        settings.put(region, country + "\n")
+    sub2xray.set_chain(conf, request["fragment"], request["links"])
+    if not (request["links"] or request["psiphon"]):
+        return
+    if sub2xray.read_chain(sub2xray.chain_path(conf))["after"] == "psiphon":
+        if not os.path.exists(psiconf):
+            raise Refusal("Add the Psiphon settings file first.")
+        if not os.access(PSICLIENT, os.X_OK):
+            raise Refusal("Psiphon's client is not built. Run sudo ./psiphon/build.sh on the router.")
 
 
 def drop_free_pools(conf, subs, free):
@@ -599,6 +696,8 @@ def mode_of(path):
     """For a file that is not there yet; one that is keeps its own."""
     if path in (DISABLED, CHAIN) or path.startswith(settings.WG_STATE + "/"):
         return 0o600
+    if path in (PSICONF, PSIREGION):
+        return 0o640      # the folder's group is xray-psiphon
     return 0o640 if path == settings.UIJSON or os.path.dirname(path) == CONFDIR else 0o644
 
 
@@ -631,17 +730,32 @@ def restart():
 
 
 def take_up(changes, on):
-    """Have systemd, nft and xray use what was written. False when they will not."""
+    """Have systemd, nft and xray use what was written. Returns "" or, when
+    they will not, what did not start."""
     drops = {settings.REFRESH_DROP, settings.TIMER_DROP, settings.XRAY_DROP} & set(changes)
     if drops:
         systemctl("daemon-reload")
     if settings.TIMER_DROP in changes:
         run("systemctl", "try-restart", TIMER)
+    # The device has to be there before an xray that binds to it, and go after it.
+    psiphon = on and bool({PSICONF, PSIREGION, os.path.join(CONFDIR, sub2xray.CHAIN_CONF)} & set(changes))
+    wanted = psiphon and psiphon_on()
+    if wanted and run("systemctl", "enable", "--now", PSINET).returncode:
+        return "Psiphon's device did not start (journalctl -u xray-psiphon-net on the router says why)"
+    # xray's Requires= goes before the restart, so that it starts when the device cannot
+    if psiphon and not wanted:
+        run("systemctl", "disable", PSINET)
     if on and restarts(changes) and not restart():
-        return False
+        return XRAY_FAILED
+    if wanted:
+        if run("systemctl", "enable", PSIPHON).returncode or run("systemctl", "restart", PSIPHON).returncode:
+            return "Psiphon did not start (journalctl -u xray-psiphon on the router says why)"
+    elif psiphon:
+        run("systemctl", "disable", "--now", PSIPHON)
+        run("systemctl", "stop", PSINET)
     if settings.CAPTURE in changes and show(NFT, "ActiveState")["ActiveState"] == "active":
-        return not run("systemctl", "reload", NFT).returncode
-    return True
+        return XRAY_FAILED if run("systemctl", "reload", NFT).returncode else ""
+    return ""
 
 
 def apply(request):
@@ -655,8 +769,10 @@ def apply(request):
             or not all(shaped(item, {"name": str, "text": str, "base": str}) for item in request["files"]) \
             or not all(key in sub2xray.FRAGMENT and type(value) is type(sub2xray.FRAGMENT[key])
                        and len(str(value)) <= 20 for key, value in request["fragment"].items()) \
-            or not all(key in sub2xray.LINKS and value in ("off", "warp")
+            or not all(key in sub2xray.LINKS and value in ("off", "warp", "psiphon" if key == "after" else "warp")
                        for key, value in request["links"].items()) \
+            or not all(key in ("region", "config") and type(value) is str and len(value) <= 100000
+                       for key, value in request["psiphon"].items()) \
             or not free_shaped(request["free"]):
         raise Refusal("Unknown request.")
     for site in add:
@@ -678,22 +794,25 @@ def apply(request):
         on = is_on()
         old = {path: read_text(path) for path in changes}
         write_changes(changes)
-        if take_up(changes, on):
+        failed = take_up(changes, on)
+        if not failed:
             done = {"restarted": on and restarts(changes), "off": not on and restarts(changes)}
             # the container reads its file only when it starts
             if settings.TELEGRAM in changes and run("docker", "restart", "xray-tgpush").returncode:
                 done["note"] = "Saved. The Telegram container did not restart; see docker logs xray-tgpush."
             return done
         write_changes(old)
-        again = take_up(old, on)
-        error = Refusal("xray did not start with the change, so the old settings are back" +
-                        (" and it runs again." if again else ". It still does not run. See its log."))
+        again = not take_up(old, on)
+        ran = (" and it runs again.", ". It still does not run. See its log.") if failed == XRAY_FAILED \
+            else (" and xray runs.", ". xray does not run. See its log.")
+        error = Refusal(failed + ", so the old settings are back" + ran[not again])
         error.rolled_back = True
         raise error
 
 
 def nothing():
     return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {}, "links": {}, "free": {},
+            "psiphon": {},
             "set": {}, "subs": [], "unsub": [], "files": []}
 
 
@@ -718,7 +837,7 @@ def warp_make(way):
 
 def warp_remove():
     chain = chain_facts()
-    if chain["chainProblem"] or any(chain[side] != "off" for side in sub2xray.LINKS):
+    if chain["chainProblem"] or "warp" in [chain[side] for side in sub2xray.LINKS]:
         raise Refusal("Turn WARP off and apply before you remove its identity.")
     if os.path.exists(IDENTITY):
         os.remove(IDENTITY)
@@ -884,7 +1003,7 @@ def answer(request):
     shapes = {"status": {}, "reach": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
               "apply": {"mode": str, "add": list, "remove": list, "put": list, "drop": list,
-                        "switch": list, "fragment": dict, "links": dict, "free": dict, "set": dict, "subs": list,
+                        "switch": list, "fragment": dict, "links": dict, "free": dict, "psiphon": dict, "set": dict, "subs": list,
                         "unsub": list, "files": list},
               "settings": {}, "wg": {"name": str, "add": bool}, "qr": {"name": str},
               "warp": {"way": str}, "unwarp": {},
@@ -969,6 +1088,8 @@ with open(box + "/calls", "a") as f:
     f.write(" ".join([name, *args]) + "\\n")
 with open(box + "/state") as f:
     st = json.load(f)
+if name == "curl" and any("127.0.0.1:" + port in " ".join(args) for port in st.get("failsport", [])):
+    sys.exit(1)
 if name in st.get("fails", []):
     sys.exit(1)
 def save():
@@ -983,6 +1104,7 @@ if name == "systemctl":
                  "UnitFileState": "enabled" if u.get("enabled") else "disabled",
                  "ActiveEnterTimestampMonotonic": "1000000", "InactiveEnterTimestampMonotonic": "1000000",
                  "Environment": "XRAY_LOCATION_ASSET=/usr/share/xray" if unit == "xray.service" else "",
+                 "MemoryCurrent": "36000000",
                  # a unit's values as systemd prints the shipped ones
                  "TimeoutStartUSec": "45min", "RandomizedDelayUSec": "3min", "RestartUSec": "5s",
                  "StartLimitBurst": "5", "StartLimitIntervalUSec": "2min", "LimitNOFILE": "65536",
@@ -992,6 +1114,18 @@ if name == "systemctl":
     elif verb == "list-timers":
         print("[]")
     elif verb != "reset-failed":
+        net = "xray-psiphon-net.service"
+        required = st.get("nodevice") and st["units"].get(net, {}).get("enabled")
+        if st.get("nodevice") and net in rest and (verb == "start" or "--now" in args and verb == "enable"):
+            st["units"].setdefault(net, {})["enabled"] = True
+            save()
+            sys.exit(1)
+        if required and "xray.service" in rest and verb in ("start", "restart"):
+            st["units"].setdefault("xray.service", {})["active"] = "failed"
+            save()
+            sys.exit(1)
+        if st.get("noclient") and verb == "restart" and rest == ["xray-psiphon.service"]:
+            sys.exit(1)
         for unit in rest:
             u = st["units"].setdefault(unit, {})
             if verb == "enable":
@@ -1960,6 +2094,152 @@ def selftest():
         assert ask({"op": "wg", "name": "phone", "add": False})["ok"]
         assert read(wg)["inbounds"][0]["settings"]["peers"] == [] and not os.path.exists(client)
         ok("a WireGuard device is added, follows a changed address and port, and is removed")
+
+        # Asked for: "Connecting psiphone after the config connection", switched
+        # and shown on the page, its settings file never shown or logged.
+        def psiphon(on=None, **change_):
+            links = {} if on is None else {"after": "psiphon" if on else "off"}
+            return ask({"op": "apply", **nothing(), "links": links, "psiphon": change_})
+
+        def sent():
+            return [r.get("outboundTag") or r["balancerTag"]
+                    for r in read(confdir + "/10-routing.json")["routing"]["rules"]]
+
+        plain = sent()
+
+        secrets_ = xray_etc + "/psiphon"
+        mine = json.dumps({"PropagationChannelId": "MARKER-CHANNEL", "SponsorId": "MARKER-SPONSOR"})
+        state(units=on_units(), loaded=True)
+        before = everything()
+        assert psiphon(on=True)["error"] == "Add the Psiphon settings file first."
+        assert "not built" in psiphon(on=True, config=mine)["error"]
+        os.makedirs(box + "/usr/local/lib/xray-psiphon")
+        with open(box + "/usr/local/lib/xray-psiphon/client", "w") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(box + "/usr/local/lib/xray-psiphon/client", 0o755)
+        reply = psiphon(config='{"SponsorId": "MARKER-SPONSOR"')
+        assert reply["error"].startswith("That is not a Psiphon settings file") and "MARKER" not in reply["error"]
+        for bad in ({"region": "XX"}, {"path": "/etc/shadow"}, {"on": "yes"}):
+            assert not psiphon(**bad)["ok"], bad
+        assert everything() == before and sent() == plain
+        ok("Psiphon stays off without its settings file and its client, and a bad request changes nothing")
+
+        assert psiphon(on=True, region="DE", config=mine) == {"ok": True, "restarted": True, "off": False}
+        order = [c for c in changes() if c.startswith("systemctl ") and ("psiphon" in c or " restart " in c)]
+        assert order == ["systemctl enable --now xray-psiphon-net.service", "systemctl restart xray.service",
+                         "systemctl enable xray-psiphon.service", "systemctl restart xray-psiphon.service"], order
+        assert sent()[:2] == ["after", "lb"] and os.path.exists(confdir + "/20-chain.json")
+        assert text(secrets_ + "/psiphon.config") == mine and text(secrets_ + "/region") == "DE\n"
+        for name in ("psiphon.config", "region"):
+            assert os.stat(secrets_ + "/" + name).st_mode & 0o777 == 0o640, name
+        os.makedirs(box + "/run/xray-psiphon")
+
+        def row(connected, since):
+            with open(box + "/run/xray-psiphon/state", "w") as f:
+                json.dump({"connected": connected, "since": since}, f)
+            reply = ask({"op": "status"})
+            return [u["text"] for u in reply["units"] if u["unit"] == "xray-psiphon"], reply
+
+        assert row(True, time.time())[0] == ["Connected, 36 MB"]
+        assert row(False, time.time())[0] == ["Connecting"]
+        shown_, reply = row(False, time.time() - 600)
+        assert shown_[0].startswith("No tunnel since "), shown_
+        assert reply["after"] == "psiphon" and reply["psiphon"]["region"] == "DE" and reply["psiphon"]["added"]
+        # which link the page blames: Psiphon only while the proxies answer on their own
+        def blamed(**st):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(box + "/run/xray-ui-link.json")
+            state(units=on_units(), loaded=True, **st)
+            return ask({"op": "reach"})["broken"]
+
+        with open(confdir + "/10-routing.json") as f:
+            routing = json.load(f)
+        with open(confdir + "/10-routing.json", "w") as f:
+            json.dump(dict(routing, burstObservatory={"pingConfig": {"destination": "http://example.com/204"}}), f)
+        assert blamed() == "" and blamed(fails=["curl"]) == ""
+        assert blamed(failsport=["2083"]) == "after"
+        ok("a page that comes through the proxies and not through Psiphon names it as the broken link")
+        identity = box + "/etc/xray/warp.json"
+        with open(identity, "w") as f:
+            json.dump({"way": "udp", "privateKey": base64.b64encode(b"k" * 32).decode(), "made": int(time.time()),
+                       "peer": base64.b64encode(b"p" * 32).decode(), "endpoint": "162.159.192.5", "port": 2408,
+                       "reserved": [1, 2, 3], "address": ["172.16.0.2/32"]}, f)
+        state(units=on_units(), loaded=True)
+        assert ask({"op": "apply", **nothing(), "links": {"before": "warp"}})["ok"]
+        assert sent()[:2] == ["after", "lb"] and os.path.exists(confdir + "/20-chain.json")
+        assert blamed(failsport=["2083"]) == "after" and blamed(fails=["curl"]) == "before"
+        state(units=on_units(), loaded=True)
+        assert ask({"op": "unwarp"})["error"] == "Turn WARP off and apply before you remove its identity."
+        assert ask({"op": "apply", **nothing(), "links": {"before": "off"}})["ok"]
+        assert ask({"op": "unwarp"}) == {"ok": True}, "Psiphon keeps an unused WARP identity from being removed"
+        ok("WARP before the proxies stands beside Psiphon after them, and each is blamed for its own break")
+        replies = [reply, ask({"op": "settings"}), ask({"op": "proxies"})]
+        assert "MARKER" not in json.dumps(replies), "a reply carries the settings file"
+        assert psiphon(config="")["error"] == "Add the Psiphon settings file first."
+        ok("Psiphon on routes through it, says whether it is connected, and no reply holds its file")
+
+        state(units=on_units(), loaded=True)
+        assert ask({"op": "off"}) == {"ok": True}
+        assert "systemctl disable --now xray-psiphon-net.service" in changes(), changes()
+        assert row(False, 0)[0] == ["Paused while off"]
+        assert ask({"op": "on"}) == {"ok": True}
+        order = [c for c in changes() if c in ("systemctl enable --now xray-psiphon-net.service",
+                 "systemctl start xray.service", "systemctl enable --now xray-psiphon.service")]
+        assert order == ["systemctl enable --now xray-psiphon-net.service", "systemctl start xray.service",
+                         "systemctl enable --now xray-psiphon.service"], order
+        ok("Psiphon stops and starts with the proxy, its device there before xray")
+
+        state(units=on_units(), loaded=True)
+        assert psiphon(on=False, config="") == {"ok": True, "restarted": True, "off": False}
+        order = [c for c in changes() if c.startswith("systemctl ") and ("psiphon" in c or " restart " in c)]
+        assert order == ["systemctl disable xray-psiphon-net.service", "systemctl restart xray.service",
+                         "systemctl disable --now xray-psiphon.service",
+                         "systemctl stop xray-psiphon-net.service"], order
+        assert sent() == plain and not os.path.exists(confdir + "/20-chain.json")
+        assert not os.path.exists(secrets_ + "/psiphon.config")
+        assert [u for u in ask({"op": "status"})["units"] if u["unit"] == "xray-psiphon"] == []
+        ok("turned off and removed, xray lets go of the device before it goes")
+
+        # The README promises the old files back when xray does not start, and the
+        # page must be able to turn a broken link off.
+        state(units=on_units(), loaded=True, nodevice=True)
+        before = everything()
+        reply = psiphon(on=True, config=mine)
+        assert not reply["ok"] and reply["rolledBack"], reply
+        assert reply["error"] == ("Psiphon's device did not start (journalctl -u xray-psiphon-net on the router "
+                                  "says why), so the old settings are back and xray runs."), reply
+        assert everything() == before and sent() == plain, "the change stayed"
+        assert not state()["units"]["xray-psiphon-net.service"]["enabled"]
+        assert state()["units"]["xray.service"]["active"] == "active"
+        ok("a device that cannot start takes the change back, and xray runs as before")
+
+        state(units=on_units(), loaded=True, noclient=True)
+        reply = psiphon(on=True, config=mine)
+        assert reply["rolledBack"] and reply["error"].startswith(
+            "Psiphon did not start (journalctl -u xray-psiphon on the router says why)"), reply
+        assert everything() == before and sent() == plain, "the change stayed"
+        ok("a client that cannot start takes the change back and is named as what failed")
+
+        state(units=on_units(), loaded=True)
+        assert psiphon(on=True, config=mine)["ok"]
+        stuck = on_units()
+        stuck[XRAY]["active"] = "failed"
+        stuck["xray-psiphon-net.service"] = {"enabled": True}
+        state(units=stuck, nodevice=True, loaded=False)
+        assert psiphon(on=False) == {"ok": True, "restarted": True, "off": False}
+        assert state()["units"]["xray.service"]["active"] == "active" and sent() == plain
+        ok("Psiphon is turned off although its device cannot start")
+
+        state(units=on_units(), loaded=True)
+        assert psiphon(on=True)["ok"] and ask({"op": "off"}) == {"ok": True}
+        state(units=state()["units"], nodevice=True)
+        reply = ask({"op": "on"})
+        assert not reply["ok"] and "proxy stays off" in reply["error"], reply
+        assert not state()["units"]["xray.service"]["enabled"]
+        assert not state()["units"]["xray-psiphon-net.service"]["enabled"]
+        ok("the proxy is not turned on while its device cannot start")
+        state(units=on_units(), loaded=True)
+        assert psiphon(on=False, config="")["ok"]
 
     print("selftest ok")
 

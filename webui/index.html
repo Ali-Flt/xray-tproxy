@@ -99,7 +99,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .fixed{grid-template-columns:minmax(0,1fr)}
 .fld.sl{grid-template-columns:minmax(0,1fr) auto}.fld.sl>.v>.sw{flex:none}
 .form>.fld{padding:10px 0}.form .fld>label{display:block}.form .v small{min-width:42px}#fragform input{text-align:end}.form>.fld:first-child{padding-top:0}.form>.fld:last-child{padding-bottom:0}
-#fragrow,#tcprow{padding-bottom:0}#identity>.fld:first-child{padding-top:0}#identity:has(#tcprow[hidden])>.fld{padding-bottom:0}#before .form{margin-bottom:0}
+#fragrow,#tcprow{padding-bottom:0}#identity>.fld:first-child{padding-top:0}#identity:has(#tcprow[hidden])>.fld{padding-bottom:0}#before .form,#afterbox .form{margin-bottom:0}
 button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min-height:28px;font-size:12.5px}
 .fl{grid-template-columns:auto minmax(0,1fr) auto}.fl b{overflow-wrap:anywhere}.fl .c{display:block;color:var(--mut);font:12px/1.55 ui-monospace,monospace;overflow-wrap:anywhere}
 .fl .sw:disabled,.fld .sw:disabled{opacity:.5}#freesum{margin:12px 0 2px}#freesum:empty{display:none}#freemax{text-align:end}
@@ -117,6 +117,8 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
  .bulk{column-gap:8px}.bulk button{padding-inline:8px}
  .hd .m{display:none}
  .seg{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:1px;background:var(--ln)}.seg button{background:var(--s2)}
+ #after{grid-template-columns:1fr 1fr 1fr}
+ #units:not(:has([hidden]))::after{content:"";background:var(--s2)}
 }
 @media (max-width:359px){nav{gap:0;padding-inline:7px}nav button{flex:auto;padding-inline:0}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -152,7 +154,7 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
     </div>
     <div class="note bad" id="broken" role="alert" hidden>
       <b></b> <span></span>
-      <div class="top"><button type="button" id="warpoff">Turn WARP off</button><button type="button" data-log="xray">Show the log</button></div>
+      <div class="top"><button type="button" id="linkoff"></button><button type="button" data-log="xray" id="linklog">Show the log</button></div>
     </div>
     <div class="note" id="msg" role="status" hidden></div>
 
@@ -238,8 +240,20 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
       </section>
       <section id="afterbox">
         <h3>After the proxies</h3>
-        <div style="margin:12px 0 10px"><div class="seg" id="after"><button type="button" data-after="off">Nothing</button><button type="button" data-after="warp">WARP</button></div></div>
+        <div style="margin:12px 0 10px"><div class="seg" id="after"><button type="button" data-after="off">Nothing</button><button type="button" data-after="warp">WARP</button><button type="button" data-after="psiphon">Psiphon</button></div></div>
         <p class="m" id="aftertext"></p>
+        <div class="form" id="psiform" style="margin-top:10px" hidden>
+          <div class="fld sl" id="psifile">
+            <b class="name">Psiphon settings file</b>
+            <div class="v"><button type="button" id="psiadd">Add file</button><button type="button" class="q" id="psiremove">Remove</button><input type="file" id="psiinput" hidden></div>
+            <div class="h"></div>
+          </div>
+          <div class="fld" id="psicountry">
+            <label for="region">Country</label>
+            <div class="v"><select id="region"><option value="">Fastest</option><option value="AT">Austria</option><option value="CA">Canada</option><option value="DE">Germany</option><option value="NL">Netherlands</option><option value="GB">United Kingdom</option><option value="US">United States</option></select></div>
+            <div class="h">Where sites see you.</div>
+          </div>
+        </div>
       </section>
       <section id="identity">
         <div class="fld sl">
@@ -298,6 +312,7 @@ button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min
 const $ = s => document.querySelector(s);
 const UNITS = [["xray", "xray", "Carries the traffic"],
   ["xray-nftables", "xray-nftables", "Captures the network's traffic"],
+  ["xray-psiphon", "xray-psiphon", "Carries traffic after the proxies"],
   ["xray-refresh.timer", "xray-timer", "Starts a refresh on schedule"],
   ["xray-refresh", "xray-refresh", "Renews the subscription proxies"]];
 // What was changed on the Routing and Proxies pages and not yet applied. "switch"
@@ -306,14 +321,16 @@ const UNITS = [["xray", "xray", "Carries the traffic"],
 // "set" maps a setting to its new text, "subs" a subscription's name to what it
 // should be, "files" a file's name to its new text and the version it was made from.
 // "free" holds the free lists' switch, limit and, by name, the lists' switches.
-// "links" holds what should stand "before" and "after" the proxies.
-const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [], fragment: {}, links: {}, free: {},
+// "links" holds what should stand "before" and "after" the proxies, "psiphon"
+// Psiphon's country and settings file.
+const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: new Map(), put: [], fragment: {}, links: {}, psiphon: {}, free: {},
   set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
   draft: clean(), waiting: false, attempt: 0, proxies: null, form: null, picked: new Set(),
   settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false, freeAll: false, tcp: false, broken: "", reaching: false};
 const NUMBERS = [["length", "Length of a piece", "bytes", "Length", 1], ["pieces", "Pieces sent together", "pieces", "Pieces", 1],
   ["wait", "Wait between packets", "ms", "Wait", 0]];
+const NAMES = {off: "nothing", warp: "WARP", psiphon: "Psiphon"};
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
   "WireGuard", "Telegram", "This page", "Config files", "Fixed values"];
 const HTTPS_ONLY = "HTTPS only";
@@ -364,7 +381,7 @@ function signedOut() {
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
 }
 
-// Whether WARP answers, asked apart from the status: it can take seconds.
+// Whether WARP or Psiphon answers, asked apart from the status: it can take seconds.
 async function reach() {
   if (S.reaching) return;
   S.reaching = true;
@@ -372,7 +389,7 @@ async function reach() {
   S.reaching = false;
   if (!answer.ok || !S.status) return;
   // A late answer may name a side that has been turned off since.
-  const side = S.status[answer.broken] === "warp" ? answer.broken : "";
+  const side = (S.status[answer.broken] || "off") !== "off" ? answer.broken : "";
   if (side === S.broken) return;
   S.status.broken = S.broken = side;
   draw();
@@ -381,7 +398,7 @@ async function reach() {
 async function load() {
   const s = await api("/api/status");
   if (s.ok) {
-    if (s[S.broken] !== "warp") S.broken = "";
+    if ((s[S.broken] || "off") === "off") S.broken = "";
     S.status = {...s, broken: S.broken};
     if (s.before !== "off" || s.after !== "off") reach();
     $("#login").hidden = true;
@@ -676,11 +693,11 @@ function track(s, box) {
   // A wide drawing marks the proxies on a cut path, and its labels then make room.
   const cut = up && s.fragment?.on && s.before !== "warp" && !bad, node = !narrow && (cut || chain);
   const mid = (xJ + 62 + xE - 50) / 2, n = s.proxies, count = n === 1 ? "1 proxy" : n + " proxies";
-  const stops = [...s.before === "warp" ? [["WARP", .06, "before"]] : [], [count, .5, ""], ...s.after === "warp" ? [["WARP", .94, "after"]] : []]
+  const stops = [...s.before === "warp" ? [["WARP", .06, "before"]] : [], [count, .5, ""], ...s.after !== "off" ? [[NAMES[s.after], .94, "after"]] : []]
     .map(([name, f, side]) => ({name, x: xJ + 62 + (xE - 112 - xJ) * f, bad: !!bad && bad === side}));
   const route = stops.map(stop => stop.name).join(", then ");
   const spoken = !up ? "Nothing uses the proxies. Everything goes direct."
-    : bad ? `${all ? "Everything" : "Listed sites"} stopped: WARP does not answer.`
+    : bad ? `${all ? "Everything" : "Listed sites"} stopped: ${NAMES[s[s.broken]]} does not answer.`
     : chain ? `${all ? "Everything goes" : "Listed sites go"} through ${route}.${all ? "" : " Everything else goes direct."}`
     : all ? `Everything uses ${count}.` : `Listed sites use ${count}. Everything else goes direct.`;
   const colour = bad ? "var(--bad)" : up ? "var(--px)" : "var(--mut)";
@@ -720,6 +737,7 @@ function pending() {
   return {mode: d.mode && (d.mode !== s.mode || split) ? d.mode : "", free: freeChanges(),
     fragment: s.fragment ? Object.fromEntries(Object.entries(d.fragment).filter(([key, value]) => value !== s.fragment[key])) : {},
     links: Object.fromEntries(Object.entries(d.links).filter(([side, value]) => value !== s[side])),
+    psiphon: psiphonChanges(),
     add: d.add.filter(x => !sites.includes(x)), remove: d.remove.filter(x => sites.includes(x)),
     put: d.put.filter(x => !x.tag || own.some(p => p.tag === x.tag)),
     // One from a subscription stays without being listed: a refresh that is writing the
@@ -770,8 +788,39 @@ function refusal(fragment) {
   return bad ? "Write each number as a range, such as 10-20." : "";
 }
 
+function psiphonChanges() {
+  const now = S.status.psiphon, change = {...S.draft.psiphon};
+  if (!now) return {};
+  if (change.region === now.region) delete change.region;
+  if (change.config === "" && !now.added) delete change.config;
+  return change;
+}
+
 // What will stand before and after the proxies once the draft is applied.
 const linksNow = s => ({before: S.draft.links.before ?? s.before, after: S.draft.links.after ?? s.after});
+
+// The settings file and the client that Psiphon needs before it can be on.
+function psiphonRefusal(change) {
+  const s = S.status, now = s.psiphon;
+  if (!now || linksNow(s).after !== "psiphon" || !(change.links.after || Object.keys(change.psiphon).length)) return "";
+  if (!(change.psiphon.config ?? now.added)) return "Add the Psiphon settings file first.";
+  return now.built ? "" : "Psiphon's client is not built. Run sudo ./psiphon/build.sh on the router.";
+}
+
+function psiphonFields(s, on) {
+  const now = s.psiphon;
+  if (!now) return;
+  const changed = pending().psiphon;
+  $("#psiform").hidden = !on;
+  const added = changed.config ?? now.added;
+  $("#psifile").classList.toggle("ch", "config" in changed);
+  $("#psiadd").hidden = !!added;
+  $("#psiremove").hidden = !added;
+  $("#psifile .h").textContent = !added ? "None yet. The README says what it has to hold." :
+    ("config" in changed ? "Chosen." : `Added ${now.added.includes(" ") ? "" : "today at "}${now.added}.`) + " It is never shown or logged.";
+  $("#psicountry").classList.toggle("ch", "region" in changed);
+  if (document.activeElement !== $("#region")) $("#region").value = changed.region ?? now.region;
+}
 
 function before(s) {
   $("#chainproblem").hidden = !!s.fragment;
@@ -811,9 +860,12 @@ function before(s) {
   }
   $("#aftertext").textContent = links.after === "warp" ?
     "The owner of a proxy sees only Cloudflare. Cloudflare sees which sites you open." :
+    links.after === "psiphon" ?
+    "The owner of a proxy sees only Psiphon. Psiphon sees which sites you open. Calls and games over UDP go through Psiphon too." :
     "The owner of a proxy sees which sites you open." +
     (warp ? " WARP is already before the proxies, and one identity works in one place." : "");
-  const id = s.warp, used = s.before !== "off" || s.after !== "off";
+  psiphonFields(s, links.after === "psiphon");
+  const id = s.warp, used = s.before === "warp" || s.after === "warp";
   $("#identity").hidden = !(warp || links.after === "warp" || id);
   $("#warpget").hidden = $("#tcprow").hidden = !!id;
   $("#warpremove").hidden = !id;
@@ -869,7 +921,9 @@ function pend() {
   if ("on" in d.fragment) changes.push("Fragmentation " + (d.fragment.on ? "on" : "off"));
   for (const [key, , , word] of NUMBERS) if (key in d.fragment) changes.push(`${word} ${d.fragment[key] || "empty"}`);
   if ("before" in d.links) changes.push("WARP before the proxies " + (d.links.before === "warp" ? "on" : "off"));
-  if ("after" in d.links) changes.push("After the proxies: " + (d.links.after === "warp" ? "WARP" : "nothing"));
+  if ("after" in d.links) changes.push("After the proxies: " + NAMES[d.links.after]);
+  if ("region" in d.psiphon) changes.push("Country: " + $(`#region option[value="${d.psiphon.region}"]`).textContent);
+  if ("config" in d.psiphon) changes.push(d.psiphon.config ? "New Psiphon settings file" : "Remove the Psiphon settings file");
   if ("on" in d.free) changes.push("Free proxies " + (d.free.on ? "on" : "off"));
   if ("max" in d.free) changes.push("Keep at most " + (d.free.max || "empty"));
   if (d.free.lists) changes.push("Free lists: " + (freeNow().lists.filter(x => x.on).map(x => x.name).join(", ") || "none"));
@@ -882,7 +936,7 @@ function pend() {
   if (!changes.length) return;
   const n = changes.length;
   const needs = Object.values(d.links).includes("warp") && !S.status.warp;
-  const no = (needs ? "Get a WARP identity first." : "") || refusal(d.fragment) || freeRefusal(d.free);
+  const no = (needs ? "Get a WARP identity first." : "") || refusal(d.fragment) || freeRefusal(d.free) || psiphonRefusal(d);
   $("#pend p").replaceChildren(el("b", {textContent: `${n} change${n > 1 ? "s" : ""} not applied.`}),
     " " + (no || changes.slice(0, 2).join(". ") + (n > 2 ? `, and ${n - 2} more` : "") + "."));
   $("#apply").disabled = !!S.busy || S.waiting || !!no;
@@ -1171,10 +1225,15 @@ function draw() {
   power.disabled = $("#again").disabled = !!S.busy;
   $("#dead").hidden = !s.dead || !!S.busy;
   $("#broken").hidden = !s.on || !s.broken || !!S.busy;
-  $("#broken b").textContent = s.broken === "after" ? "WARP after the proxies is not connected." : "WARP before the proxies does not answer.";
+  const failed = NAMES[s[s.broken]];
+  $("#broken b").textContent = s.broken === "after" ? `${failed} after the proxies is not connected.` : "WARP before the proxies does not answer.";
+  $("#linkoff").textContent = `Turn ${failed} off`;
+  $("#linklog").dataset.log = s[s.broken] === "psiphon" ? "xray-psiphon" : "xray";
   $("#broken span").textContent = (s.mode === "all" ? "All traffic is stopped." : "Listed sites are stopped. Everything else works.") + " Nothing goes around it.";
   for (const b of document.querySelectorAll("nav button"))
     b.dataset.page === S.page ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
+  $("#units [data-unit=xray-psiphon]").hidden = s.after !== "psiphon";
+  if (S.unit === "xray-psiphon" && s.after !== "psiphon") S.unit = "xray";
   $("#overview").hidden = S.page !== "overview";
   $("#proxies").hidden = S.page !== "proxies";
   $("#routing").hidden = S.page !== "routing";
@@ -1192,14 +1251,15 @@ function draw() {
     track(s, $("#track"));
     // Rows are built once and then only rewritten, so polling keeps keyboard focus.
     const rows = $("#services");
-    if (!rows.children.length) for (const [unit, name, what] of UNITS) {
+    const listed = UNITS.filter(([unit]) => s.units.some(u => u.unit === unit));
+    if (rows.children.length !== listed.length) rows.replaceChildren(...listed.map(([unit, name, what]) => {
       const log = el("button", {type: "button", className: "q", textContent: "Log"});
       log.dataset.log = unit;
       log.setAttribute("aria-label", "Log of " + name);
-      rows.append(el("div", {className: "row svc"},
-        el("div", {}, el("b", {textContent: name}), el("br"), el("small", {textContent: what})), el("div"), log));
-    }
-    UNITS.forEach(([unit], i) => rows.children[i].children[1].replaceChildren(state(s.units.find(u => u.unit === unit))));
+      return el("div", {className: "row svc"},
+        el("div", {}, el("b", {textContent: name}), el("br"), el("small", {textContent: what})), el("div"), log);
+    }));
+    listed.forEach(([unit], i) => rows.children[i].children[1].replaceChildren(state(s.units.find(u => u.unit === unit))));
     $("#last").textContent = lastRefresh(s);
     $("#run").disabled = s.running || !s.on || !!S.busy;
     const timer = $("#schedule");
@@ -1246,17 +1306,17 @@ async function act(request, done) {
 
 // Only the broken link: what else waits to be applied stays waiting.
 async function turnOff() {
-  const side = S.status.broken;
+  const side = S.status.broken, name = NAMES[S.status[side]];
   S.busy = "apply";
   say();
   draw();
   const answer = await api("/api/do", {op: "apply", mode: "", add: [], remove: [], switch: [], drop: [], put: [], fragment: {},
-    links: {[side]: "off"}, free: {}, set: {}, subs: [], unsub: [], files: []});
+    links: {[side]: "off"}, psiphon: {}, free: {}, set: {}, subs: [], unsub: [], files: []});
   S.busy = null;
   if (answer.ok && !answer.busy) delete S.draft.links[side];
   await load();
   if (!S.status) return;
-  say(answer.busy ? "A refresh is changing the proxies. Try again in a moment." : answer.ok ? "WARP is off." : answer.error, !answer.ok || answer.busy);
+  say(answer.busy ? "A refresh is changing the proxies. Try again in a moment." : answer.ok ? `${name} is off.` : answer.error, !answer.ok || answer.busy);
 }
 
 async function applyChanges() {
@@ -1287,6 +1347,7 @@ async function applyChanges() {
     if (d.mode === change.mode) d.mode = "";
     for (const [key, value] of Object.entries(change.fragment)) if (d.fragment[key] === value) delete d.fragment[key];
     for (const [side, value] of Object.entries(change.links)) if (d.links[side] === value) delete d.links[side];
+    for (const [key, value] of Object.entries(change.psiphon)) if (d.psiphon[key] === value) delete d.psiphon[key];
     for (const key of ["on", "max"]) if (d.free[key] === change.free[key]) delete d.free[key];
     for (const [name, on] of Object.entries(change.free.lists || {})) if (d.free.lists?.[name] === on) delete d.free.lists[name];
     if (d.free.lists && !Object.keys(d.free.lists).length) delete d.free.lists;
@@ -1347,6 +1408,26 @@ function movePage(scheme, port, lead) {
   setTimeout(() => { location.href = url; }, 2000);
 }
 
+$("#psiadd").onclick = () => $("#psiinput").click();
+$("#psiinput").onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  if (file.size > 100000) return say("That file is too large for a Psiphon settings file.", true);
+  S.draft.psiphon.config = await file.text();
+  if (S.noteFrom !== "wait") say();
+  draw();
+};
+$("#psiremove").onclick = () => {
+  S.status.psiphon.added ? S.draft.psiphon.config = "" : delete S.draft.psiphon.config;
+  if (S.noteFrom !== "wait") say();
+  draw();
+};
+$("#region").onchange = e => {
+  S.draft.psiphon.region = e.target.value;
+  if (S.noteFrom !== "wait") say();
+  draw();
+};
 const turnOn = () => act({op: "on"}, "Turned on. The configuration passed its test, xray runs, and the capture is loaded. It also starts with the router.");
 
 $("#power").onclick = () => S.status.on ? act({op: "off"}, "Turned off. Your network is on plain internet, also after a restart of the router. This page stays reachable.") : turnOn();
@@ -1448,7 +1529,7 @@ document.addEventListener("click", e => {
     if (S.noteFrom !== "wait") say();
     draw();
   }
-  if (b.id === "warpoff") turnOff();
+  if (b.id === "linkoff") turnOff();
   if (b.id === "warptcp") { S.tcp = !S.tcp; draw(); }
   // the answer is said at the top, far above these buttons on a phone
   if (b.id === "warpget") act({op: "warp", way: S.tcp ? "tcp" : "udp"}, "This router has its own WARP identity now.").then(() => scrollTo(0, 0));
