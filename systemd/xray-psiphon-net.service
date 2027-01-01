@@ -8,8 +8,10 @@ Before=xray.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/usr/sbin/ip tuntap add dev psiphon0 mode tun user xray-psiphon
-# IPv4 only, and "loose" because replies come from anywhere on the internet.
-ExecStart=/usr/sbin/sysctl -qw net.ipv6.conf.psiphon0.disable_ipv6=1 net.ipv4.conf.psiphon0.rp_filter=2
+# "loose" because replies come from anywhere on the internet.
+ExecStart=/usr/sbin/sysctl -qw net.ipv4.conf.psiphon0.rp_filter=2
+# IPv4 only. A router booted with IPv6 off has no such key.
+ExecStart=-/usr/sbin/sysctl -qw net.ipv6.conf.psiphon0.disable_ipv6=1
 ExecStart=/usr/sbin/ip addr replace 10.254.254.2/32 dev psiphon0
 ExecStart=/usr/sbin/ip link set psiphon0 mtu 1500 up
 # ⚠ Only for what is bound to the device, never a default route: Psiphon's

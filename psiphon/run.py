@@ -129,7 +129,7 @@ def selftest():
             '{"noticeType":"Info","data":{"message":"MARKER-CONFIG"},"timestamp":"2027-01-01T17:13:35.000Z"}',
         ]
         with open(box + "/usr/local/lib/xray-psiphon/client", "w") as f:
-            f.write("#!/bin/sh\ncp \"$2\" %s/seen\ncat <<'N'\n%s\nN\n" % (box, "\n".join(notices)))
+            f.write("#!/bin/sh\ncp \"$2\" %s/seen\necho \"$*\" > %s/args\ncat <<'N'\n%s\nN\n" % (box, box, "\n".join(notices)))
         os.chmod(box + "/usr/local/lib/xray-psiphon/client", 0o755)
         # What a community settings file may hold that would bypass the proxies.
         with open(box + "/etc/xray/psiphon/psiphon.config", "w") as f:
@@ -141,7 +141,9 @@ def selftest():
                               capture_output=True, text=True)
         assert done.returncode == 0, done
         seen = json.loads(read(box + "/seen"))
-        assert seen["UpstreamProxyURL"] == PROXIES and seen["EgressRegion"] == "DE", seen
+        # written out: sub2xray.py and the units name the port and the device too
+        assert seen["UpstreamProxyURL"] == "socks5://127.0.0.1:2084" and seen["EgressRegion"] == "DE", seen
+        assert "-tunDevice psiphon0 " in read(box + "/args"), read(box + "/args")
         assert seen["DisableLocalSocksProxy"] and seen["DisableLocalHTTPProxy"], seen
         assert seen["EmitDiagnosticNotices"] is False and "UseNoticeFiles" not in seen, seen
         assert os.stat(box + "/run/xray-psiphon/config").st_mode & 0o777 == 0o600

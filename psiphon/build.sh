@@ -3,6 +3,12 @@
 # into /usr/local/lib/xray-psiphon/client. Run as root, with Docker.
 set -euo pipefail
 
+if [[ $# -gt 0 ]]; then
+  echo "usage: sudo $0   (builds Psiphon's client; takes no arguments)"
+  [[ $1 == -h || $1 == --help ]]
+  exit
+fi
+
 TAG=v2.0.44
 COMMIT=97c7eb11de4e7f5ebb3cfe7ee4c823764ca6aa21   # what TAG names; checked below
 OUT=/usr/local/lib/xray-psiphon
