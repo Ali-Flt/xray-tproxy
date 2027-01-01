@@ -197,12 +197,14 @@ Then `http://` opens the page too, on the same port, without a certificate warni
 `https://` keeps working, and is all there is unless you change this.
 
 Nothing sent over HTTP is encrypted.
-Anyone who can watch your network's traffic could read the password you sign in with, the logs, which can quote a user ID or a key, and the links of your proxies.
+Anyone who can watch your network's traffic could read everything the page shows and everything you type into it.
+That includes the password, the logs, your subscriptions and the links of your proxies, the configuration files, a WireGuard device's QR code, which holds its private key, and the private key of a certificate you paste.
 Use HTTP only on a network where you trust every device.
 
 HTTP answers only devices with a private address, such as `192.168.x.x` or `10.x.x.x`, and not the internet.
 Open the page by the router's private address, because a device that comes with its public IPv6 address gets no answer.
 The check goes by the sender's address, so a port forward that replaces it with a private one gets past the check.
+If your provider gives the router a private address, such as `10.x.x.x`, the provider's other customers get past it too, so close the page's port on that side in your firewall.
 
 You sign in once over each of the two.
 Set it back to **HTTPS only** to turn HTTP off.
