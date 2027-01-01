@@ -96,8 +96,9 @@ def register(way):
         raise Refusal("Cloudflare refused the request with code %d. Too many requests get that. "
                       "Try again later." % e.code)
     except (OSError, ValueError):
-        raise Refusal("Cloudflare could not be reached. If it is blocked where you are, add "
-                      "cloudflareclient.com to the listed sites, apply, and press again.")
+        raise Refusal("Cloudflare could not be reached. If it is blocked where you are, turn WARP "
+                      "off, add cloudflareclient.com to the listed sites, apply, then turn WARP on "
+                      "and press again.")
     except (KeyError, IndexError, TypeError):
         raise Refusal("Cloudflare's answer was not understood, so no identity was made.")
     return identity

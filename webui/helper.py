@@ -216,18 +216,23 @@ def warp_facts():
 
 
 def answers(url, port):
-    return not run("curl", "-s", "-m", "6", "-o", "/dev/null", "-x", "socks5h://127.0.0.1:%d" % port,
+    # -f: with no proxy alive, xray's block answers plain HTTP with 403
+    return not run("curl", "-sf", "-m", "6", "-o", "/dev/null", "-x", "socks5h://127.0.0.1:%d" % port,
                    "--", url).returncode
 
 
-def broken_link(chain, x):
+def broken_link():
     """"before" or "after" when WARP there does not answer: a page is asked for
     through it, and the result is good for a while. After the proxies the way to
     WARP goes through them, so it is named only while they answer on their own."""
+    chain = chain_facts()
     side = next((side for side in sub2xray.LINKS if chain[side] != "off"), "")
+    if not side:
+        return ""
+    x = show(XRAY, "ActiveState", "ActiveEnterTimestampMonotonic")
     start = x["ActiveEnterTimestampMonotonic"]
     # just after a start the balancer has no test results, and blocks
-    if not side or x["ActiveState"] != "active" or not start.isdigit() \
+    if x["ActiveState"] != "active" or not start.isdigit() \
             or time.monotonic() - int(start) / 1e6 < 30:
         return ""
     last = read_json(LINKTEST, {})
@@ -304,7 +309,7 @@ def status():
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
             "mode": mode, "proxies": proxies, "freeKept": free_state().get("answered", 0),
-            **routing_facts(), **chain, "warp": warp_facts(), "broken": broken_link(chain, x)}
+            **routing_facts(), **chain, "warp": warp_facts()}
 
 
 def capture_port():
@@ -876,7 +881,7 @@ def shaped(value, shape):
 
 def answer(request):
     """Every request has exactly the fields named here, with exactly these types."""
-    shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
+    shapes = {"status": {}, "reach": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
               "apply": {"mode": str, "add": list, "remove": list, "put": list, "drop": list,
                         "switch": list, "fragment": dict, "links": dict, "free": dict, "set": dict, "subs": list,
@@ -897,6 +902,8 @@ def answer(request):
         if request["unit"] not in LOGS:
             raise Refusal("Unknown request.")
         return {"lines": log_lines(LOGS[request["unit"]])}
+    if op == "reach":       # on its own: it can take seconds, and status must not wait
+        return {"broken": broken_link()}
     if op == "proxies":
         return proxies()
     if op == "proxy":
@@ -1562,10 +1569,10 @@ def selftest():
             "The router has a WARP identity already. Remove it first."
         ok("WARP goes before the proxies, and no reply holds its keys")
 
-        assert told[0]["broken"] == "", told[0]
+        assert "broken" not in told[0] and ask({"op": "reach"}) == {"ok": True, "broken": ""}, told[0]
         os.remove(box + "/run/xray-ui-link.json")
         state(units=on_units(), loaded=True, fails=["curl"])
-        assert ask({"op": "status"})["broken"] == "before"
+        assert ask({"op": "reach"})["broken"] == "before"
         ok("a page that does not come through WARP names it as the broken link")
 
         # the helper takes no option for curl from a file others can write (AGENTS.md)
@@ -1577,9 +1584,9 @@ def selftest():
             with contextlib.suppress(FileNotFoundError):
                 os.remove(box + "/run/xray-ui-link.json")
             state(units=on_units(), loaded=True)
-            ask({"op": "status"})
+            ask({"op": "reach"})
             curls = [c for c in calls() if c.startswith("curl ")]
-            assert len(curls) == asks and all(c.endswith(" -- " + url) for c in curls), curls
+            assert len(curls) == asks and all(c.startswith("curl -sf ") and c.endswith(" -- " + url) for c in curls), curls
         ok("only a web address reaches curl, and after --")
 
         state(units=on_units(), loaded=True)
@@ -1591,7 +1598,7 @@ def selftest():
             json.dump(routing, f)
         os.remove(box + "/run/xray-ui-link.json")
         state(units=on_units(), loaded=True, fails=["curl"])
-        assert ask({"op": "status"})["broken"] == ""
+        assert ask({"op": "reach"})["broken"] == ""
         assert [c.split()[-3] for c in calls() if c.startswith("curl ")] == \
             ["socks5h://127.0.0.1:2083", "socks5h://127.0.0.1:2085"], calls()
         ok("while no proxy answers, WARP after them is not blamed")

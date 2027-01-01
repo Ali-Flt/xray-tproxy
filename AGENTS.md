@@ -46,7 +46,7 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - The ports in `KEEP_DIRECT_PORTS` must stay out of the capture on both sides, or packets are dropped silently. The page's port is one of them, so the page opens when the proxy is off or broken.
 - WARP is in one place at a time, before the proxies or after them. `apply_chain` in `sub2xray.py` owns `20-chain.json`, the `after` and test rules and every proxy's `dialerProxy`. A rule that sends to the proxies says `balancerTag: lb`, or `outboundTag: after` while WARP is after them, so ask `through()`, never for `lb`.
 - The WARP identity's key is in `/etc/xray/warp.json` and `20-chain.json` only. Keep it out of `10-routing.json`, which the page shows, and out of every reply and log.
-- The capture leaves replies to xray's own UDP alone, found by the mark on their socket, so whatever xray sends over UDP keeps `mark: 2`. Without that rule a router with a public address loses them, WARP's among them. Leaving every packet to its own addresses alone would instead cut its own services off, whose answers are still captured.
+- The capture leaves replies to xray's own UDP alone, found by this router's address and the mark on their socket, so whatever xray sends over UDP keeps `mark: 2`. Without that rule a router with a public address loses them, WARP's among them. Without the address test, traffic from home that happens to use the port of such a socket goes out unproxied.
 - The helper takes only the requests it names, checks every value and never takes a command, or a path it writes to or runs, but for the connection log, which must be a file in `/var/log/xray`. No reply may carry xray's own error text, except the log request, which returns the unit's journal messages unredacted.
 - A setting ends up in a unit drop-in, `capture.nft` or an env file that root reads, so `settings.py` matches each value in full before writing it.
 - `xray.service` is installed in `/etc/systemd/system`, because a distro package of xray replaces the one in `/usr/lib` on every update.
@@ -95,7 +95,7 @@ systemd/selftest.sh        # needs Docker 28 or newer; runs the two units in con
 ```
 
 `wg-peer.sh selftest` needs `wg`, `jq` and `qrencode`.
-`python3 sub2xray.py selftest --xray PATH` also loads every supported link type into a real xray binary, and checks that links it refuses are skipped. It runs `xray -test` only, starts no service, and needs the geo `.dat` files beside the binary or in `XRAY_LOCATION_ASSET`.
+`python3 sub2xray.py selftest --xray PATH` also loads every supported link type into a real xray binary, and checks that links it refuses are skipped. It runs `xray -test` only, starts no service, and needs `openssl`, for a WARP key, and the geo `.dat` files beside the binary or in `XRAY_LOCATION_ASSET`.
 Run it when a change touches the generated config, and against each new Xray release.
 `nftables.conf` can be syntax-checked with `unshare -rn nft -c -f` on a copy. In the copy, point its `include` at a copy of `capture.nft` whose `XRAY_USER` is a user that exists, because `meta skuid` needs a real user at parse time.
 Run any check that needs an edited script in a scratch copy, never in the checkout.

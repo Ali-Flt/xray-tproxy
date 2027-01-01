@@ -311,7 +311,7 @@ const clean = () => ({mode: "", add: [], remove: [], switch: new Map(), drop: ne
   set: new Map(), subs: new Map(), unsub: new Set(), files: new Map()});
 const S = {page: "overview", unit: "xray", problems: false, follow: true, status: null, lines: [], busy: null,
   draft: clean(), waiting: false, attempt: 0, proxies: null, form: null, picked: new Set(),
-  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false, freeAll: false, tcp: false};
+  settings: null, group: "Subscriptions", file: "10-routing.json", open: "", qr: null, round: 0, nums: false, freeAll: false, tcp: false, broken: "", reaching: false};
 const NUMBERS = [["length", "Length of a piece", "bytes", "Length", 1], ["pieces", "Pieces sent together", "pieces", "Pieces", 1],
   ["wait", "Wait between packets", "ms", "Wait", 0]];
 const GROUPS = ["Subscriptions", "Refresh", "Proxy choice", "Ports and capture", "Logging", "Services",
@@ -364,10 +364,22 @@ function signedOut() {
   if ($("#login").hidden) { $("#login").hidden = false; $("#password").focus(); }
 }
 
+// Whether WARP answers, asked apart from the status: it can take seconds.
+async function reach() {
+  if (S.reaching) return;
+  S.reaching = true;
+  const answer = await api("/api/reach");
+  S.reaching = false;
+  if (!answer.ok || !S.status || answer.broken === S.broken) return;
+  S.status.broken = S.broken = answer.broken;
+  draw();
+}
+
 async function load() {
   const s = await api("/api/status");
   if (s.ok) {
-    S.status = s;
+    S.status = {...s, broken: S.broken};
+    reach();
     $("#login").hidden = true;
     $("#loginerr").hidden = true;
     $("#app").hidden = false;
@@ -1237,7 +1249,10 @@ async function turnOff() {
   const answer = await api("/api/do", {op: "apply", mode: "", add: [], remove: [], switch: [], drop: [], put: [], fragment: {},
     links: {[side]: "off"}, free: {}, set: {}, subs: [], unsub: [], files: []});
   S.busy = null;
-  if (answer.ok && !answer.busy) delete S.draft.links[side];
+  if (answer.ok && !answer.busy) {
+    delete S.draft.links[side];
+    S.broken = "";
+  }
   await load();
   if (!S.status) return;
   say(answer.busy ? "A refresh is changing the proxies. Try again in a moment." : answer.ok ? "WARP is off." : answer.error, !answer.ok || answer.busy);

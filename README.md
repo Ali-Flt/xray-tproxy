@@ -192,7 +192,7 @@ It is Xray's own WARP, so nothing else is installed.
 First turn WARP on, before or after the proxies, and press **Get one from Cloudflare**.
 Only then does the router ask Cloudflare for an identity, and pressing it accepts [Cloudflare's terms](https://www.cloudflare.com/application/terms/) for it.
 Those terms are written for Cloudflare's own app and name no other program, so Cloudflare may stop it working.
-If Cloudflare's address is blocked where you are, add `cloudflareclient.com` to the listed sites and apply first.
+If Cloudflare's address is blocked where you are, turn WARP off again, add `cloudflareclient.com` to the listed sites and apply, then turn WARP on and press the button again.
 Then press **Test and apply**.
 
 The identity is made for UDP (WireGuard), or with **Over TCP** on for a network that blocks UDP (MASQUE, which needs `openssl` on the router and Xray 26.11.9 or newer).

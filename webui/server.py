@@ -290,7 +290,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.fail(401, "Sign in first.")
         if url.path == "/api/status":
             self.moved()
-        if url.path in ("/api/status", "/api/proxies", "/api/settings"):
+        if url.path in ("/api/status", "/api/reach", "/api/proxies", "/api/settings"):
             return self.reply(200, ask_helper({"op": url.path.rsplit("/", 1)[1]}))
         unit = parse_qs(url.query).get("unit", [""])[0]
         if url.path == "/api/log" and unit in UNITS:
