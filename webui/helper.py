@@ -192,8 +192,8 @@ def fragment_facts():
     """The fragment setting, or why it cannot be read."""
     try:
         return {"fragment": sub2xray.read_chain(CHAIN)["fragment"], "fragmentProblem": ""}
-    except sub2xray.Refusal:
-        problem = "chain.json could not be read. Correct it on the router, or delete it to turn fragmentation off."
+    except sub2xray.Refusal as e:
+        problem = str(e)
     except OSError:
         problem = "chain.json could not be read."
     return {"fragment": None, "fragmentProblem": problem}

@@ -1206,7 +1206,8 @@ def read_chain(path):
     except FileNotFoundError:
         return {"fragment": dict(FRAGMENT)}
     except (ValueError, TypeError, AttributeError):
-        raise Refusal(f"{path} could not be read. Correct it, or delete it to turn fragmentation off.")
+        # Not the path: the page's helper reads a copy that is gone by the time this is shown.
+        raise Refusal(f"{CHAIN} could not be read. Correct it on the router.")
 
 
 def fragment_masks(fragment):
@@ -1222,7 +1223,7 @@ def fragment_masks(fragment):
 
 
 def own_masks(masks):
-    """Whether these are the two written here, and not ones written by hand."""
+    """Whether these have the shape of the two written here."""
     try:
         first, second = [(m["type"], m["settings"]["packets"], m["settings"]["delay"]) for m in masks]
     except (KeyError, TypeError, ValueError):
@@ -1244,7 +1245,7 @@ def unfragmented(ob):
 def fragment(ob, setting):
     """The outbound with the setting applied: TLS and REALITY over TCP only.
 
-    Masks written by hand win, and stay.
+    Other masks, written by hand, win and stay.
     """
     ob = unfragmented(ob)
     ss = ob.get("streamSettings", {})

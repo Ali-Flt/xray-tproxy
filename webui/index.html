@@ -97,7 +97,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
 .qr{justify-self:start;width:min(280px,100%);height:auto;border-radius:6px;border:1px solid var(--ln)}
 .fixed{grid-template-columns:minmax(0,1fr)}
 .fld.sl{grid-template-columns:minmax(0,1fr) auto}.fld.sl>.v>.sw{flex:none}
-.form>.fld{padding:10px 0}.form .fld>label{display:block}.form .v small{min-width:42px}.form>.fld:first-child{padding-top:0}.form>.fld:last-child{padding-bottom:0}
+.form>.fld{padding:10px 0}.form .fld>label{display:block}.form .v small{min-width:42px}#fragform input{text-align:end}.form>.fld:first-child{padding-top:0}.form>.fld:last-child{padding-bottom:0}
 #before>.fld{padding-bottom:0}#before .form{margin-bottom:0}
 button.lk{border:0;background:none!important;color:var(--px);padding:4px 0 0;min-height:28px;font-size:12.5px}
 @media (max-width:640px){
@@ -610,18 +610,21 @@ function track(s, box) {
   const way = y => `M${xJ} ${yM}C${xJ + 34} ${yM} ${xJ + 26} ${y} ${xJ + 62} ${y}H${xE - 50}C${xE - 14} ${y} ${xE - 24} ${yM} ${xE + 8} ${yM}`;
   const path = (d, colour, dashed) => `<path d="${d}" stroke="${colour}"${dashed ? ' stroke-width="3" stroke-dasharray="2 9"' : ""}/>`;
   const text = (x, y, words, more = "") => `<text x="${x}" y="${y}" font-size="${narrow ? 13 : 14}" ${more}>${words}</text>`;
+  // A wide drawing marks the proxies on a cut path, and its labels then make room.
+  const cut = up && s.fragment?.on, node = cut && !narrow;
   const mid = (xJ + 62 + xE - 50) / 2, n = s.proxies, count = n === 1 ? "1 proxy" : n + " proxies";
   const spoken = !up ? "Nothing uses the proxies. Everything goes direct."
     : all ? `Everything uses ${count}.` : `Listed sites use ${count}. Everything else goes direct.`;
   box.innerHTML = `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="${spoken}">
     ${up && !all ? "" : path(up ? way(yD) : way(yU), "var(--idle)", true)}
     ${up ? path(way(yU), proxy) : ""}${!up || !all ? path(way(yD), direct) : ""}
-    ${up && s.fragment?.on ? `<path d="M${xJ + 58} ${yU}H${narrow ? mid - 8 : mid - 14}" stroke="var(--p)" style="stroke-width:10;stroke-dasharray:3 10;stroke-linecap:butt"/><circle cx="${mid}" cy="${yU}" r="9" fill="var(--s)" stroke="var(--px)" stroke-width="4"/>` : ""}
+    ${cut ? `<path d="M${xJ + 58} ${yU}H${narrow ? mid - 8 : mid - 14}" stroke="var(--p)" style="stroke-width:10;stroke-dasharray:3 10;stroke-linecap:butt"/>` : ""}
+    ${node ? `<circle cx="${mid}" cy="${yU}" r="9" fill="var(--s)" stroke="var(--px)" stroke-width="4"/>` : ""}
     ${path(`M${x0} ${yM}H${xJ}M${xE + 8} ${yM}H${xR}`, "var(--ink)")}
     <circle cx="${xJ}" cy="${yM}" r="11" fill="var(--s)" stroke="var(--ink)" stroke-width="4"/>
     ${text(x0 - 4, yM - 18, narrow ? "Home" : "Your home network")}${text(xR + 8, yM - 18, "Internet", 'text-anchor="end"')}
-    ${text(mid, yU - 13, up ? (all ? "All traffic" : "Listed sites") : "Not in use", 'text-anchor="middle"')}
-    ${text(mid, yU + 22, count, `text-anchor="middle" class="k" style="fill:${up ? "var(--px)" : "var(--mut)"}"`)}
+    ${text(mid, yU - (node ? 19 : 13), up ? (all ? "All traffic" : "Listed sites") : "Not in use", 'text-anchor="middle"')}
+    ${text(mid, yU + (node ? 28 : 22), count, `text-anchor="middle" class="k" style="fill:${up ? "var(--px)" : "var(--mut)"}"`)}
     ${text(mid, yD - 13, up ? (all ? "Not in use" : narrow ? "The rest" : "Everything else") : "All traffic", 'text-anchor="middle"')}
     ${text(mid, yD + 22, "Direct", `text-anchor="middle" class="k" style="fill:${!up || !all ? "var(--dr)" : "var(--mut)"}"`)}</svg>`;
 }
@@ -679,14 +682,13 @@ function before(s) {
   $("#frag").setAttribute("aria-checked", now.on);
   $("#fragrow").classList.toggle("ch", "on" in changed);
   // A number that stops the apply stays in sight.
-  const open = now.on && (S.nums || !!refusal(changed));
-  $("#nums").hidden = !now.on;
+  const wrong = !!refusal(changed), open = wrong || now.on && S.nums;
+  $("#nums").hidden = !now.on || wrong;
   $("#nums").textContent = open ? "Hide the numbers" : "Change the numbers";
   const form = $("#fragform");
   form.hidden = !open;
   if (!form.children.length) form.append(...NUMBERS.map(([key, label, unit]) => {
     const input = el("input", {id: "frag-" + key, spellcheck: false, autocomplete: "off", maxLength: 20});
-    input.inputMode = "numeric";
     input.dataset.fragment = key;
     return el("div", {className: "fld"}, el("label", {htmlFor: input.id, textContent: label}),
       el("div", {className: "v"}, input, el("small", {textContent: unit})),

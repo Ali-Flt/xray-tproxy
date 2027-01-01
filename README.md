@@ -147,9 +147,10 @@ The second, `1-1`, cuts that write into packets, whose length is worked out from
 Every new connection takes longer, and so does every test of a proxy.
 
 The setting is kept in `/etc/xray/chain.json`, which only root reads.
-Every refresh and every change on the page writes the proxy files with it, and so does `sub2xray.py pool`.
+A change of fragmentation or of your proxies on the page rewrites every proxy file with it.
+A refresh and `sub2xray.py pool` write the subscription files with it.
 A proxy you write into `60-manual.json` by hand gets it the next time you change fragmentation or your proxies on the page.
-A proxy whose `finalmask.tcp` you wrote yourself keeps yours.
+A proxy whose `finalmask.tcp` you wrote yourself keeps yours, unless it has the two-entry form above, which is taken for the one written here.
 The published links are the same with it on or off.
 
 ### Settings
