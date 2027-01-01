@@ -40,6 +40,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from urllib.parse import urlparse, urlsplit, parse_qs, unquote, urlencode, quote
 
@@ -119,6 +120,7 @@ MANUAL = "60-manual.json"        # your own proxies; never pruned or published
 MANUAL_PREFIX = TAG_PREFIX + "-manual-"
 DISABLED = "disabled.json"       # proxies turned off, beside the confdir
 CHAIN = "chain.json"             # what is done to every proxy's connection, beside it too
+FREE = "free.json"               # what the last refresh made of the free lists, beside it too
 # The DNS server that looks the proxies' own names up directly when everything
 # goes through the proxies; without it those lookups wait for a proxy.
 NODES = "dns-nodes"
@@ -743,7 +745,7 @@ def refused_by_xray(xray, nodes):
     return refused_by_xray(xray, nodes[:half]) + refused_by_xray(xray, nodes[half:])
 
 
-def build(raw, pool, xray=None):
+def build(raw, pool, xray=None, empty_ok=False):
     """One pool file: outbounds only, all tagged <TAG_PREFIX>-<pool>-<n>.
 
     The pool name is in every tag because -confdir merges files by tag, and a
@@ -811,7 +813,7 @@ def build(raw, pool, xray=None):
         # so the count is the whole of the information.
         print(f"deduped {dupes} repeated node(s); {len(outbounds)} distinct",
               file=sys.stderr)
-    if not outbounds:
+    if not outbounds and not empty_ok:
         sys.exit("no vless/vmess/trojan/ss/hysteria2/socks nodes found in input")
     return {"outbounds": outbounds}
 
@@ -1311,6 +1313,11 @@ def proxy_files(outdir):
         if pool or name == MANUAL:
             found.append((pool.group(1) if pool else "", path))
     return found
+
+
+def pool_files(outdir, pool):
+    """This pool's files only: a glob for "a" would take "a-b" with it."""
+    return [path for name, path in proxy_files(outdir) if name == pool]
 
 
 def read_conf(path):
@@ -1825,7 +1832,7 @@ def write_pool(outdir, pool, outbounds, size):
     # Read first: a setting that cannot be read must not cost the old files.
     setting = read_chain(chain_path(outdir))["fragment"]
     outbounds = [fragment(ob, setting) for ob in outbounds]
-    for stale in glob.glob(os.path.join(outdir, f"50-pool-{pool}-*.json")):
+    for stale in pool_files(outdir, pool):
         os.remove(stale)
     step = size if size > 0 else max(1, len(outbounds))
     chunks = [outbounds[i:i + step] for i in range(0, len(outbounds), step)]
@@ -1834,6 +1841,174 @@ def write_pool(outdir, pool, outbounds, size):
         write_json(os.path.join(outdir, f"50-pool-{pool}-{n:02d}.json"),
                    {"outbounds": chunk})
     return len(chunks)
+
+
+# ---- free lists -------------------------------------------------------------
+
+def list_lines(text):
+    """(line number, name, url, on, free) of each list in subscriptions.txt. One
+    turned off on the page is a "#off name url" line, which everything else
+    reads as a comment. A third word "free" marks a free list."""
+    found = []
+    for i, line in enumerate((text or "").splitlines()):
+        words = line.split()
+        on = words[:1] != ["#off"]
+        words = words if on else words[1:]
+        if len(words) > 1 and not words[0].startswith("#"):
+            found.append((i, words[0], words[1], on, words[2:3] == ["free"]))
+    return found
+
+
+def free_lists(lines):
+    """{name: [url, ...]} of the free lines, and those of the names that a
+    subscription has already. Several free lines may share a name."""
+    taken = {name for _, name, _, _, free in lines if not free} | {"manual"}
+    found = {}
+    for _, name, url, _, free in lines:
+        if free:
+            found.setdefault(name, []).append(url)
+    return found, taken & set(found)
+
+
+def from_mahsa(url):
+    """Donors gave these to MahsaNG's users, so they are never published."""
+    return "mahsanet/" in url.lower()
+
+
+def free_path(outdir):
+    return os.path.join(os.path.dirname(os.path.abspath(outdir)), FREE)
+
+
+def read_free(outdir):
+    try:
+        with open(free_path(outdir)) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def save_free(outdir, state):
+    # 0600 like the other files about proxies
+    if not os.path.exists(free_path(outdir)):
+        os.close(os.open(free_path(outdir), os.O_CREAT | os.O_WRONLY, 0o600))
+    replace_file(free_path(outdir), json_text(state))
+
+
+def offered_by(files):
+    """The proxies in one list's fetched files. A file that is not a list adds
+    nothing."""
+    texts = []
+    for path in files:
+        try:
+            with open(path, errors="replace") as f:
+                text = f.read()
+            texts.append(text if "://" in text else b64d(text))
+        except (OSError, ValueError):
+            print(f"{os.path.basename(path)}: not a list of links", file=sys.stderr)
+    text = "\n".join(texts)
+    return build(text, "free", empty_ok=True)["outbounds"] if "://" in text else []
+
+
+def fill(survivors, fresh, limit):
+    """Up to limit proxies in all: the survivors first, then from fresh, each
+    time for the list that has the fewest. Both are {name: [outbound]}."""
+    chosen = {name: [] for name in fresh}
+    total = 0
+    for source in (survivors, fresh):
+        left = {name: random.sample(obs, len(obs)) for name, obs in source.items()}
+        while total < limit and any(left.values()):
+            name = min((n for n in left if left[n]), key=lambda n: len(chosen[n]))
+            chosen[name].append(left[name].pop())
+            total += 1
+    return chosen
+
+
+def unseen(outbounds, seen, off):
+    """Those that are on and whose configuration is not in seen, which grows."""
+    found = []
+    for ob in leave_out(outbounds, off)[0]:
+        if config_id(ob) not in seen:
+            seen.add(config_id(ob))
+            found.append(ob)
+    return found
+
+
+def free_pools(outdir, subs, prev, got, limit, size, disabled, xray=None):
+    """Write the free pools of one refresh and say what it did. prev holds the
+    pool files from before the refresh, got is [(name, fetched file)] of every
+    list that answered, and a limit of 0 turns the free lists off."""
+    with open(subs) as f:
+        lines = list_lines(f.read())
+    urls, clash = free_lists(lines)
+    for name in sorted(clash):
+        print(f"free list {name} skipped: a subscription has that name", file=sys.stderr)
+    on = {name for _, name, _, used, free in lines if free and used} - clash
+    names = [name for name in urls if name in on and limit > 0]
+    # Mahsa's first, so that what it shares with another list counts as its own.
+    names.sort(key=lambda name: not any(map(from_mahsa, urls[name])))
+    files = {}
+    for name, path in got:
+        files.setdefault(name, []).append(path)
+    private = {name for _, name, url, _, _ in lines if from_mahsa(url)}
+    offered = {name: offered_by(files.get(name, [])) for name in set(names) | private}
+    before = {name: [ob for path in pool_files(prev, name)
+                     for ob in read_conf(path).get("outbounds", [])]
+              for name in set(names) | private} if prev else {}
+
+    # Saved before any pool is written: none may hold one that is not withheld yet.
+    state = read_free(outdir)
+    known = [ob for obs in before.values() for ob in obs]
+    known += [ob for _, ob, _ in proxy_entries(outdir, disabled)]
+    withheld = set(state.get("withheld", [])) & {proxy_key(ob) for ob in known}
+    withheld |= {proxy_key(ob) for name in private
+                 for ob in offered[name] + before.get(name, [])}
+    state = {"withheld": sorted(withheld), "offered": {n: len(offered[n]) for n in names}}
+    save_free(outdir, state)
+
+    for name in set(urls) - clash:
+        for path in pool_files(outdir, name):
+            os.remove(path)
+    off = read_disabled(disabled)
+    # What a subscription or your own proxies have is not taken a second time.
+    seen = {config_id(ob) for _, ob, _ in proxy_entries(outdir, disabled)}
+    survivors = {name: unseen(before.get(name, []), seen, off) for name in names}
+    fresh = {name: unseen(offered[name], seen, off) for name in names}
+    while True:
+        chosen = fill(survivors, fresh, limit)
+        picked = [(name, ob) for name, obs in chosen.items() for ob in obs]
+        for n, (_, ob) in enumerate(picked):
+            ob["tag"] = f"{TAG_PREFIX}-free-{n}"
+        refused = {config_id(ob) for _, ob in
+                   (refused_by_xray(xray, picked) if xray and picked else [])}
+        if not refused:
+            break
+        print(f"skipped {len(refused)} free node(s) the installed xray refuses",
+              file=sys.stderr)
+        for pool in (survivors, fresh):
+            for name in pool:
+                pool[name] = [ob for ob in pool[name] if config_id(ob) not in refused]
+
+    old = {config_id(ob) for obs in survivors.values() for ob in obs}
+    kept = total = 0
+    for name, obs in chosen.items():
+        if obs:
+            retag(obs, name, off)
+            write_pool(outdir, name, obs, size)
+        kept += sum(config_id(ob) in old for ob in obs)
+        total += len(obs)
+    save_free(outdir, dict(state, tried=total))
+    return f"free: kept {kept} that answered, added {total - kept} new, {total} in total" if names else ""
+
+
+def free_settled(outdir):
+    """Note how many of the free proxies were left when the refresh settled."""
+    state = read_free(outdir)
+    if not state.get("tried"):
+        return
+    names = set(state.get("offered", {}))
+    left = sum(len(read_conf(path).get("outbounds", []))
+               for name, path in proxy_files(outdir) if name in names)
+    save_free(outdir, dict(state, answered=left, at=int(time.time())))
 
 
 def export_uris(outdir, name=None):
@@ -1852,6 +2027,8 @@ def export_uris(outdir, name=None):
     """
     pattern = f"50-pool-{name}-*.json" if name else "50-pool-*.json"
     uris, seen, unconvertible, duplicates = [], {}, [], []
+    # A state that cannot be read stops the export rather than publish everything.
+    withheld, held = set(read_free(outdir).get("withheld", [])), 0
     for path in sorted(glob.glob(os.path.join(outdir, pattern))):
         try:
             with open(path) as f:
@@ -1861,6 +2038,9 @@ def export_uris(outdir, name=None):
             continue
         for ob in outbounds:
             try:
+                if withheld and proxy_key(ob) in withheld:
+                    held += 1
+                    continue
                 uri = to_uri(ob)
             except (KeyError, IndexError, TypeError) as e:
                 unconvertible.append(f"{ob.get('tag', '?')} - {e}")
@@ -1884,6 +2064,8 @@ def export_uris(outdir, name=None):
     # are far more duplicated than the subscription they came from.
     for why in unconvertible:
         print(f"not exported: {why}", file=sys.stderr)
+    if held:
+        print(f"not exported: {held} node(s) from Mahsa's lists", file=sys.stderr)
     if duplicates:
         print(f"deduped {len(duplicates)} node(s) - identical configuration "
               f"to one already exported:", file=sys.stderr)
@@ -2694,6 +2876,7 @@ def _selftest():
     _selftest_switch()
     _selftest_off()
     _selftest_fragment()
+    _selftest_free()
 
     # ---- export reads the confdir, which is what a prune leaves behind ---
     with tempfile.TemporaryDirectory() as d:
@@ -2945,6 +3128,91 @@ def _selftest_fragment():
         assert fragment(ob, setting) == ob, fragment(ob, setting)
 
 
+def _selftest_free():
+    """Free lists, as asked for: one limit for all of them together, the proxies
+    that stayed in the pool are kept and the room left is filled with new ones,
+    nothing twice, and a config from a Mahsa list is never published."""
+    def link(host):
+        return f"vless://u@{host}:443?security=tls"
+
+    with tempfile.TemporaryDirectory() as box:
+        d = box + "/conf"
+        os.mkdir(d)
+        env = dict(os.environ, PATH="/nonexistent", REFRESH_SUBS=box + "/subscriptions.txt")
+
+        def write(name, text):
+            with open(os.path.join(box, name), "w") as f:
+                f.write(text)
+            return os.path.join(box, name)
+
+        def run(*args, source=""):
+            return subprocess.run([sys.executable, os.path.abspath(__file__), "--outdir", d, *args],
+                                  input=source, env=env, capture_output=True, text=True, check=True).stdout
+
+        def pools():
+            found = {}
+            for origin, ob, _ in proxy_entries(d, box + "/disabled.json"):
+                found.setdefault(origin, set()).add(server_settings(ob)["address"])
+            return found
+
+        def refresh(limit, **lists):
+            prev = tempfile.mkdtemp(dir=box)
+            for path in glob.glob(d + "/50-pool-*.json"):
+                shutil.copy(path, prev)
+            got = [word for name, text in lists.items()
+                   for word in ("--got", name, write("got-" + name, text))]
+            return run("free", "--prev", prev, "--limit", str(limit), *got)
+
+        write("subscriptions.txt", "mine https://mine.example/sub\n"
+              "mahsa https://raw.githubusercontent.com/mahsanet/MahsaFreeConfig/main/mci/sub_1.txt free\n"
+              "wide https://wide.example/list free\n"
+              "#off idle https://idle.example/list free\n")
+        run("init")
+        run("pool", "--name", "mine", source=link("paid.example"))
+        # a pool whose name starts the same must not go with the free one
+        run("pool", "--name", "wide-open", source=link("other.example"))
+        mahsa = [f"m{i}.example" for i in range(3)] + ["shared.example"]
+        wide = [f"w{i}.example" for i in range(9)] + ["shared.example", "paid.example"]
+        texts = {"mahsa": base64.b64encode("\n".join(map(link, mahsa)).encode()).decode(),
+                 "wide": "\n".join(map(link, wide + wide))}
+
+        said = refresh(6, **texts, idle=link("idle.example"))
+        assert said == "free: kept 0 that answered, added 6 new, 6 in total\n", said
+        first = pools()
+        assert len(first["mahsa"]) == len(first["wide"]) == 3, first
+        assert "paid.example" not in first["wide"] and "idle" not in first, first
+        assert first["mine"] == {"paid.example"} and first["wide-open"] == {"other.example"}, first
+
+        # one of them is pruned; the rest stay, and one new one fills its place
+        path = d + "/50-pool-wide-01.json"
+        conf = read_conf(path)
+        gone = server_settings(conf["outbounds"].pop(0))["address"]
+        write("conf/50-pool-wide-01.json", json.dumps(conf))
+        said = refresh(6, **texts)
+        assert said == "free: kept 5 that answered, added 1 new, 6 in total\n", said
+        second = pools()
+        assert second["mahsa"] == first["mahsa"] and first["wide"] - {gone} <= second["wide"], second
+        assert len(second["wide"]) == 3, second
+
+        # every list dead or answering with something else: the pool stays as it was
+        for broken in ({}, {"mahsa": "<html>502 Bad Gateway</html>", "wide": "!!not base64"}):
+            said = refresh(6, **broken)
+            assert said == "free: kept 6 that answered, added 0 new, 6 in total\n", said
+            assert pools() == second, pools()
+
+        # all of Mahsa's, and what another list shares with them, stays on the router
+        refresh(100, **texts)
+        assert sum(map(len, (pools()["mahsa"], pools()["wide"]))) == len(set(mahsa + wide) - {"paid.example"})
+        out = run("export")
+        published = {urlsplit(line).hostname for line in out.split()}
+        assert published == {"paid.example", "other.example", *(w for w in wide if w.startswith("w"))}, published
+
+        # a lower limit drops some of those that are there, off drops them all
+        refresh(4, **texts)
+        assert len(pools()["mahsa"]) == len(pools()["wide"]) == 2, pools()
+        assert refresh(0, **texts) == "" and set(pools()) == {"mine", "wide-open"}, pools()
+
+
 def _selftest_xray(xray):
     """Hand a real xray one confdir with every link type this file writes."""
     uid, key = str(uuid.UUID(int=1)), base64.urlsafe_b64encode(bytes(32)).decode().rstrip("=")
@@ -3092,6 +3360,18 @@ if __name__ == "__main__":
                             "which is the shape a client's 'add subscription' "
                             "box expects")
 
+    p_free = sub.add_parser("free", help="write the pools of the free lists, "
+                                         "for refresh.sh")
+    p_free.add_argument("--subs", metavar="PATH", help="subscriptions.txt")
+    p_free.add_argument("--prev", metavar="DIR", help="the pool files before this refresh")
+    p_free.add_argument("--got", nargs=2, action="append", default=[],
+                        metavar=("NAME", "FILE"), help="what a list answered")
+    p_free.add_argument("--limit", type=int, default=0, metavar="N",
+                        help="free proxies in all; 0 turns the free lists off")
+    p_free.add_argument("--size", type=int, default=0, metavar="N")
+    p_free.add_argument("--settled", action="store_true",
+                        help="note how many were left when the refresh settled")
+
     p_test = sub.add_parser("selftest", help="run the internal checks")
     p_test.add_argument("--xray", metavar="PATH",
                         help="also load every link type into this xray binary")
@@ -3101,16 +3381,31 @@ if __name__ == "__main__":
         _selftest()
         if args.xray:
             _selftest_xray(args.xray)
+    elif args.cmd == "free" and args.settled:
+        free_settled(args.outdir)
+    elif args.cmd == "free":
+        subs = args.subs or subscriptions_path(args.outdir)
+        try:
+            said = free_pools(args.outdir, subs, args.prev, args.got, args.limit, args.size,
+                              disabled_path(args.outdir), shutil.which("xray"))
+        except Refusal as e:
+            sys.exit(str(e))
+        if said:
+            print(said)
+            probe_load_note(args.outdir)
+        sync_node_names(args.outdir, subs)
     elif args.cmd == "names":
         sync_node_names(args.outdir, subscriptions_path(args.outdir))
     elif args.cmd == "export":
         # stdout is the list and stderr is the commentary, so a redirect to a
         # file gets URIs and nothing else.
         uris = export_uris(args.outdir, args.name)
-        if not uris:
+        # Everything withheld is an empty list, which has to replace the old one.
+        if not uris and not read_free(args.outdir).get("withheld"):
             sys.exit(f"no nodes to export from {args.outdir}/50-pool-*.json")
         blob = "\n".join(uris)
-        print(base64.b64encode(blob.encode()).decode() if args.base64 else blob)
+        if uris:
+            print(base64.b64encode(blob.encode()).decode() if args.base64 else blob)
         print(f"exported {len(uris)} node(s) from {args.outdir}", file=sys.stderr)
     elif args.cmd == "init":
         os.makedirs(args.outdir, exist_ok=True)

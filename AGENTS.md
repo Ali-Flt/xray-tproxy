@@ -9,7 +9,7 @@ nftables captures traffic and hands it to one xray process.
 xray sends it out through a pool of subscription nodes behind a latency-picked balancer.
 A systemd timer refreshes the pool, prunes nodes that stop answering, and publishes the survivors.
 A Docker container posts the published list to Telegram when it changes.
-A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, switches what goes through them, edits the listed sites, sets fragmentation, changes every other setting and shows status and logs.
+A web page turns the proxy and the schedule on and off, starts a refresh, manages the proxies, takes free ones from public lists, switches what goes through them, edits the listed sites, sets fragmentation, changes every other setting and shows status and logs.
 
 The README is the user-facing guide. Read it before changing anything.
 
@@ -28,7 +28,7 @@ The README is the user-facing guide. Read it before changing anything.
 | `systemd/xray-nftables.service` | loads the ruleset and the policy route. It follows `xray.service` both ways: loaded when xray starts, unloaded when xray stops or fails for good. |
 | `systemd/selftest.sh` | runs those two units in throwaway containers and checks that. |
 | `systemd/xray-refresh.{service,timer}` | runs `refresh.sh` every 30 minutes, measured from the end of the last cycle. |
-| `sub2xray.py` | builds the xray confdir from subscriptions (`init`, `pool`, `export`, `names`). |
+| `sub2xray.py` | builds the xray confdir from subscriptions and free lists (`init`, `pool`, `free`, `export`, `names`). |
 | `refresh.sh` | one refresh cycle: fetch, restart, prune until quiet, publish. |
 | `alive.sh` | reads the xray journal to find dead nodes, prunes them from the pool with `--prune`, and lists them for the page with `--failed`. |
 | `wg-peer.sh` | manages a WireGuard inbound and its peers in the confdir. |
@@ -59,6 +59,8 @@ Nothing in the checkout is a secret, but the files these scripts write there are
 - `/etc/xray/chain.json` owns fragmentation, and whatever writes a proxy file applies it (`write_pool` and `write_outbounds` in `sub2xray.py`), so the masks in a pool file are output, never input.
 - Fragmentation stays two stacked `finalmask.tcp` entries (`fragment_masks`). Stock Xray waits after every piece, so one entry with MahsaNG's numbers costs seconds per connection.
 - A proxy that is off is in `/etc/xray/disabled.json` and nowhere in the confdir, or `pool` brings it back. It is matched by server and credential (`node_id`), because tags are positional.
+- A config from a Mahsa list is never published. `free_pools` in `sub2xray.py` notes them in `/etc/xray/free.json` before it writes a pool, and `export` leaves them out.
+- The free lists' pools are written by `sub2xray.py free`, never by `pool`. Their proxies that still answer outlive a refresh, unlike a subscription's.
 - The published list `/var/lib/xray/working.txt` contains credentials. Do not copy it into the repository, logs, tests or issue text.
 - One outbound xray does not accept stops the whole confdir from loading. `sub2xray.py` must refuse such a link by name; `pool` asks the installed xray about every node it is about to write, and the page about every proxy you add. That test passes some XHTTP hosts that crash a running xray, so `url_host()` refuses them.
 - Xray's own error can quote a user ID or a key. Do not print it where the journal keeps it.

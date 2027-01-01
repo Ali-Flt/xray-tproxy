@@ -254,7 +254,8 @@ def status():
             "schedule": schedule, "every": every.group(1) if every else "",
             "running": running, "last": last,
             "quiet": int(quiet.group(1)) if quiet else 300,
-            "mode": mode, "proxies": proxies, **routing_facts(), **fragment_facts()}
+            "mode": mode, "proxies": proxies, "freeKept": free_state().get("answered", 0),
+            **routing_facts(), **fragment_facts()}
 
 
 def capture_port():
@@ -439,6 +440,11 @@ def change_copy(box, request):
         settings.put(os.path.join(conf, item["name"]), item["text"])
 
     new = settings_values(request)
+    free = request["free"]
+    if "on" in free:
+        new["free"] = settings.checked("free", "on" if free["on"] else "off")
+    if "max" in free:
+        new["fmax"] = settings.checked("fmax", free["max"].strip())
     ui = read_json(settings.UIJSON, {})
     kept = dict(ui)
     if "since" in new:
@@ -458,7 +464,7 @@ def change_copy(box, request):
         settings.put(copies[settings.UIJSON], json.dumps(ui) + "\n")
     settings.set_choice(conf, new)
     if set(new) & {"limit", "size", "curl", "quiet", "check", "max", "amin", "hard", "every",
-                   "boot", "rand", "rsec", "burst", "within", "nofile", "geo"}:
+                   "boot", "rand", "rsec", "burst", "within", "nofile", "geo", "free", "fmax"}:
         settings.set_units(copies, new, settings.current())
     settings.set_telegram(copies[settings.TELEGRAM], new)
     settings.set_wg_env(copies[settings.WG_ENV], conf, new, state)
@@ -473,6 +479,9 @@ def change_copy(box, request):
     subs = copies[settings.SUBS]
     if request["subs"] or request["unsub"]:
         settings.set_subscriptions(subs, request["subs"], request["unsub"])
+    if free.get("lists"):
+        settings.set_free_lists(subs, free["lists"])
+    drop_free_pools(conf, subs, free)
     if request["put"] or request["drop"] or request["switch"]:
         sub2xray.change_proxies(conf, off, request["put"], request["drop"], request["switch"], "xray")
     if request["mode"] or request["add"] or request["remove"]:
@@ -510,6 +519,18 @@ def change_copy(box, request):
         if read_text(real) != read_text(made):
             changes[real] = read_text(made)
     return changes
+
+
+def drop_free_pools(conf, subs, free):
+    """What is turned off stops carrying traffic now, not at the next refresh."""
+    off = {name for name, on in free.get("lists", {}).items() if not on}
+    if free.get("on") is False:
+        off |= set(sub2xray.free_lists(sub2xray.list_lines(read_text(subs)))[0])
+    # a subscription's pool is never a free list's to remove
+    off -= {name for _, name, _, _ in settings.subscriptions(read_text(subs))}
+    for name in off:
+        for path in sub2xray.pool_files(conf, name):
+            os.remove(path)
 
 
 def restarts(changes):
@@ -577,7 +598,8 @@ def apply(request):
             or not all(shaped(item, {"name": str, "url": str, "on": bool}) for item in request["subs"]) \
             or not all(shaped(item, {"name": str, "text": str, "base": str}) for item in request["files"]) \
             or not all(key in sub2xray.FRAGMENT and type(value) is type(sub2xray.FRAGMENT[key])
-                       and len(str(value)) <= 20 for key, value in request["fragment"].items()):
+                       and len(str(value)) <= 20 for key, value in request["fragment"].items()) \
+            or not free_shaped(request["free"]):
         raise Refusal("Unknown request.")
     for site in add:
         check_site(site)
@@ -613,7 +635,7 @@ def apply(request):
 
 
 def nothing():
-    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {},
+    return {"mode": "", "add": [], "remove": [], "put": [], "drop": [], "switch": [], "fragment": {}, "free": {},
             "set": {}, "subs": [], "unsub": [], "files": []}
 
 
@@ -697,12 +719,29 @@ def proxies():
                   **sub2xray.describe(ob)} for origin, ob, on in entries]
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         raise Refusal("The proxies could not be read. See the files in the confdir.")
-    subs = [line.split()[0] for line in (read_text(SUBS) or "").splitlines()
-            if len(line.split()) > 1 and not line.lstrip().startswith("#")]
-    subs += sorted({p["from"] for p in found if p["from"] and p["from"] not in subs})
+    subs = [name for _, name, _, on in settings.subscriptions(read_text(SUBS)) if on]
+    free = free_facts()
+    names = {one["name"] for one in free["lists"] if not one["taken"]}
+    subs += sorted({p["from"] for p in found if p["from"] and p["from"] not in subs} - names)
     links = published()
     return {"proxies": sorted(found, key=lambda p: natural(p["name"])), "subs": subs,
-            "published": None if links is None else len(links)}
+            "free": free, "published": None if links is None else len(links)}
+
+
+def free_state():
+    try:
+        return sub2xray.read_free(CONFDIR)
+    except (OSError, ValueError):
+        return {}
+
+
+def free_facts():
+    free, state = settings.free_overview(), free_state()
+    for one in free["lists"]:
+        one["offered"] = state.get("offered", {}).get(one["name"])
+    at = state.get("at")
+    return dict(free, tried=state.get("tried"), answered=state.get("answered"),
+                at=clock(at) if at else "")
 
 
 def check(form, text, name):
@@ -752,6 +791,14 @@ def set_schedule(on):
         remember(on)
 
 
+def free_shaped(free):
+    """The free lists' part of a change: any of the switch, the limit and lists."""
+    return all(key in ("on", "max", "lists") for key in free) \
+        and type(free.get("on", True)) is bool and type(free.get("max", "")) is str \
+        and len(free.get("max", "")) <= 20 and type(free.get("lists", {})) is dict \
+        and all(type(on) is bool for on in free.get("lists", {}).values())
+
+
 def shaped(value, shape):
     """Whether value is a dict with exactly these fields, of exactly these types."""
     return isinstance(value, dict) and set(value) == set(shape) and all(
@@ -763,8 +810,8 @@ def answer(request):
     shapes = {"status": {}, "on": {}, "off": {}, "refresh": {},
               "schedule": {"on": bool}, "log": {"unit": str},
               "apply": {"mode": str, "add": list, "remove": list, "put": list, "drop": list,
-                        "switch": list, "fragment": dict, "set": dict, "subs": list, "unsub": list,
-                        "files": list},
+                        "switch": list, "fragment": dict, "free": dict, "set": dict, "subs": list,
+                        "unsub": list, "files": list},
               "settings": {}, "wg": {"name": str, "add": bool}, "qr": {"name": str},
               "password": {"password": str}, "certificate": {"cert": str, "key": str}, "moved": {},
               "proxies": {}, "proxy": {"tag": str}, "link": {"tag": str, "id": str},
@@ -1579,6 +1626,49 @@ def selftest():
             reply = subscribe(bad)
             assert not reply["ok"] and everything() == before, (bad, reply)
         ok("subscriptions are added, turned off and removed, and comments stay")
+
+        # The Proxies page's free lists: every switch arrives off, one limit, and
+        # what is turned off stops carrying traffic at once.
+        def free(**change_):
+            return ask({"op": "apply", **nothing(), "free": change_})
+
+        def pool(name, host):
+            with open("%s/50-pool-%s-01.json" % (confdir, name), "w") as f:
+                json.dump({"outbounds": [{"tag": "prox-%s-1" % name, "protocol": "vless", "settings": {
+                    "address": host, "port": 443, "id": "u", "encryption": "none"}}]}, f)
+
+        facts = ask({"op": "proxies"})["free"]
+        assert (facts["on"], facts["max"]) == (False, "60"), facts
+        assert [(x["name"], x["on"]) for x in facts["lists"]] == [
+            (name, False) for name in ("mahsa", "solispirit", "shadowmere", "hidashimora",
+                                       "arshiacomplus", "openproxylist")], facts["lists"]
+        state(units=on_units(), loaded=True)
+        assert free(on=True, max="40", lists={"mahsa": True, "shadowmere": True})["ok"]
+        drop = text(units + "/xray-refresh.service.d/zz-xray-ui.conf")
+        assert "Environment=REFRESH_FREE=on\n" in drop and "Environment=REFRESH_FREE_LIMIT=40\n" in drop, drop
+        lines = text(xray_etc + "/subscriptions.txt").splitlines()
+        assert lines[:3] == ["# mine", "#off main https://sub.example/list", "more https://more.example/a"], lines
+        added = [line.split() for line in lines[3:]]
+        assert [w[0] for w in added] == ["mahsa"] * 8 + ["shadowmere"], added
+        assert all(w[-1] == "free" for w in added), added
+        assert [s_["name"] for s_ in ask({"op": "settings"})["subs"]] == ["main", "more"]
+        before = everything()
+        assert subscribe(("shadowmere", "https://x.example/a", True))["error"] == "shadowmere is the name of a free list."
+        assert free(lists={"more": True})["error"] == "more is already one of your subscriptions."
+        for bad in ({"max": "0"}, {"max": "1\n[Service]"}, {"lists": {"nosuch": True}}, {"on": "yes"}, {"url": "x"}):
+            assert not free(**bad)["ok"], bad
+        assert everything() == before
+        pool("more", "paid.example")
+        pool("mahsa", "m.example")
+        pool("shadowmere", "s.example")
+        reply = ask({"op": "proxies"})
+        assert "more" in reply["subs"] and not {"mahsa", "shadowmere"} & set(reply["subs"]), reply["subs"]
+        assert free(lists={"mahsa": False})["restarted"]
+        assert not glob.glob(confdir + "/50-pool-mahsa-*") and glob.glob(confdir + "/50-pool-shadowmere-*")
+        assert free(on=False)["restarted"]
+        assert not glob.glob(confdir + "/50-pool-shadowmere-*") and glob.glob(confdir + "/50-pool-more-*")
+        assert "#off mahsa " in text(xray_etc + "/subscriptions.txt")
+        ok("free lists are switched with one limit, and a turned off one leaves the pool")
 
         ini = box + "/checkout/telegram/config.ini"
         shutil.copy(os.path.join(settings.CHECKOUT, "telegram/config.ini.example"), ini)

@@ -106,7 +106,8 @@ FIELDS = (
      "HTTP is not encrypted. It needs a private address, such as 192.168.1.1.", "ui.json"),
     ("days", "This page", "Stay signed in for", "days", "For new sign-ins.", "ui.json"),
 )
-LABELS = {f[0]: f[2] for f in FIELDS}
+# The free lists' switch and limit are on the Proxies page, not with the fields.
+LABELS = {**{f[0]: f[2] for f in FIELDS}, "fmax": "Keep at most"}
 SECRETS = ("thash", "tbot")
 TELEGRAM_KEYS = {"tid": ("telegram", "api_id"), "thash": ("telegram", "api_hash"),
                  "tbot": ("telegram", "bot_token"), "tchat": ("telegram", "chat_id"),
@@ -122,13 +123,14 @@ FIXED = (
     ("Container log size", "max-size, max-file", "Docker applies it only when the container is built again."),
 )
 ENV = {"limit": "REFRESH_LIMIT", "size": "REFRESH_SIZE", "curl": "REFRESH_CURL_TIMEOUT",
-       "quiet": "REFRESH_QUIET", "check": "REFRESH_EVERY", "max": "REFRESH_MAX", "amin": "ALIVE_MIN"}
+       "quiet": "REFRESH_QUIET", "check": "REFRESH_EVERY", "max": "REFRESH_MAX", "amin": "ALIVE_MIN",
+       "free": "REFRESH_FREE", "fmax": "REFRESH_FREE_LIMIT"}
 NUMBERS = {"limit": (0, 100000), "size": (0, 100000), "curl": (1, 3600), "quiet": (1, 86400),
            "check": (1, 3600), "max": (1, 86400), "amin": (0, 100000), "since": (1, 10080),
            "every": (1, 10080), "boot": (1, 10080), "rand": (0, 1440), "hard": (1, 2880),
            "rsec": (1, 3600), "burst": (1, 1000), "within": (1, 86400), "nofile": (1024, 1048576),
            "days": (1, 365), "tint": (1, 86400), "wgp": (1, 65535), "pport": (1, 65535),
-           "tport": (1, 65535), "ui": (1, 65535)}
+           "tport": (1, 65535), "ui": (1, 65535), "fmax": (1, 100000)}
 
 
 class Refusal(Exception):
@@ -243,16 +245,29 @@ def telegram_parser(text):
 
 
 def subscriptions(text):
-    """[(line number, name, url, on)] of subscriptions.txt. One turned off on the
-    page is a "#off name url" line, which everything else reads as a comment."""
-    found = []
-    for i, line in enumerate((text or "").splitlines()):
-        words = line.split()
-        on = not (words[:1] == ["#off"])
-        words = words if on else words[1:]
-        if len(words) > 1 and not words[0].startswith("#"):
-            found.append((i, words[0], words[1], on))
-    return found
+    """[(line number, name, url, on)] of subscriptions.txt, but for the free lists."""
+    return [line[:4] for line in sub2xray.list_lines(text) if not line[4]]
+
+
+def free_catalogue():
+    """{name: [url, ...]} of the free lists that come with the checkout."""
+    text = read_text(os.path.join(CHECKOUT, "subscriptions.txt.example"))
+    return sub2xray.free_lists(sub2xray.list_lines(text))[0]
+
+
+def free_overview():
+    """The free lists as the Proxies page shows them, without what a refresh found."""
+    env = environment(show("xray-refresh.service", "Environment")["Environment"])
+    lines = sub2xray.list_lines(read_text(SUBS))
+    own, clash = sub2xray.free_lists(lines)
+    on = {name for _, name, _, used, free in lines if free and used}
+    taken = {name for _, name, _, _, free in lines if not free}
+    lists = [{"name": name, "url": urls[0], "on": name in on and name not in taken,
+              "taken": name in taken}
+             for name, urls in {**free_catalogue(), **own}.items()]
+    return {"on": env.get("REFRESH_FREE", script_default("refresh.sh", "REFRESH_FREE")) == "on",
+            "max": env.get("REFRESH_FREE_LIMIT", script_default("refresh.sh", "REFRESH_FREE_LIMIT")),
+            "lists": lists}
 
 
 def current():
@@ -404,6 +419,8 @@ def checked(key, value):
     """The value as it will be written, or a Refusal."""
     if key in NUMBERS:
         return number(key, value)
+    if key == "free" and value in ("on", "off"):
+        return value
     if key == "strat" and value in STRATEGIES or key == "log" and value in LEVELS \
             or key == "http" and value in SCHEMES:
         return value
@@ -496,6 +513,8 @@ def set_subscriptions(path, upsert, remove):
             raise Refusal("A subscription's name is up to 24 letters, digits, - and _, and not \"manual\".")
         if not (re.fullmatch(r"https?://[!-~]{1,2000}", url)):
             raise Refusal("%s: write an address that starts with http:// or https://." % name)
+        if any(line[1] == name and line[4] for line in sub2xray.list_lines("\n".join(lines))):
+            raise Refusal("%s is the name of a free list." % name)
         found = [i for i, n, _, _ in subscriptions("\n".join(lines)) if n == name]
         line = "%s%s %s" % ("" if item["on"] else "#off ", name, url)
         if found:
@@ -504,6 +523,24 @@ def set_subscriptions(path, upsert, remove):
             lines.append(line)
     gone = {i for i, n, _, _ in subscriptions("\n".join(lines)) if n in remove}
     put(path, "".join(line + "\n" for i, line in enumerate(lines) if i not in gone))
+
+
+def set_free_lists(path, switch):
+    """switch: {name: on}. A list that is not in the file yet is added from the
+    catalogue."""
+    lines = (read_text(path) or "").splitlines()
+    for name, on in switch.items():
+        found = [line for line in sub2xray.list_lines("\n".join(lines)) if line[1] == name]
+        if any(not line[4] for line in found):
+            raise Refusal("%s is already one of your subscriptions." % name)
+        urls = [line[2] for line in found] or free_catalogue().get(name)
+        if not urls:
+            raise Refusal("Unknown request.")
+        new = ["%s%s %s free" % ("" if on else "#off ", name, url) for url in urls]
+        for line, text in zip(found, new):
+            lines[line[0]] = text
+        lines += new[len(found):]
+    put(path, "".join(line + "\n" for line in lines))
 
 
 def define(text, name, value):
