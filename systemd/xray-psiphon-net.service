@@ -1,0 +1,24 @@
+[Unit]
+Description=The tun device that leads into Psiphon
+# ⚠ Before xray, which binds to the device: Requires= below keeps xray from
+# running without it. The web page enables this only while Psiphon is on.
+Before=xray.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/ip tuntap add dev psiphon0 mode tun user xray-psiphon
+# IPv4 only, and "loose" because replies come from anywhere on the internet.
+ExecStart=/usr/sbin/sysctl -qw net.ipv6.conf.psiphon0.disable_ipv6=1 net.ipv4.conf.psiphon0.rp_filter=2
+ExecStart=/usr/sbin/ip addr replace 10.254.254.2/32 dev psiphon0
+ExecStart=/usr/sbin/ip link set psiphon0 mtu 1500 up
+# ⚠ Only for what is bound to the device, never a default route: Psiphon's
+# server takes the session's address from the first packet it is sent.
+ExecStart=/usr/sbin/ip route replace default dev psiphon0 table 101
+ExecStartPre=-/usr/sbin/ip rule del oif psiphon0 table 101
+ExecStart=/usr/sbin/ip rule add oif psiphon0 table 101
+ExecStopPost=-/usr/sbin/ip rule del oif psiphon0 table 101
+ExecStopPost=-/usr/sbin/ip tuntap del dev psiphon0 mode tun
+
+[Install]
+RequiredBy=xray.service

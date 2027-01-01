@@ -45,6 +45,12 @@ if ! id -u xray-ui >/dev/null 2>&1; then
   echo "created system user: xray-ui"
 fi
 
+# Psiphon's client after the proxies runs as its own account.
+if ! id -u xray-psiphon >/dev/null 2>&1; then
+  useradd --system --no-create-home --shell /usr/sbin/nologin xray-psiphon
+  echo "created system user: xray-psiphon"
+fi
+
 install -d -m 0755 /etc/xray
 if [[ -d /etc/xray/conf && -n "$(ls -A /etc/xray/conf 2>/dev/null)" ]]; then
   echo "kept   /etc/xray/conf (already populated)"
@@ -98,6 +104,17 @@ put systemd/xray-refresh.timer    /usr/lib/systemd/system/xray-refresh.timer
 put systemd/xray-ui.service         /usr/lib/systemd/system/xray-ui.service
 put systemd/xray-ui-helper.socket   /usr/lib/systemd/system/xray-ui-helper.socket
 put systemd/xray-ui-helper@.service /usr/lib/systemd/system/xray-ui-helper@.service
+put systemd/xray-psiphon.service     /usr/lib/systemd/system/xray-psiphon.service
+put systemd/xray-psiphon-net.service /usr/lib/systemd/system/xray-psiphon-net.service
+
+# Neither is enabled here: the web page does that when Psiphon is turned on.
+# Its settings file is yours, and only root and its account can read it.
+install -d -o root -g xray-psiphon -m 0750 /etc/xray/psiphon
+for f in /etc/xray/psiphon/*; do
+  [[ ! -f $f ]] || { chgrp xray-psiphon "$f"; chmod 0640 "$f"; }
+done
+install -d -m 0755 /usr/local/lib/xray-psiphon
+install -m 0755 psiphon/run.py /usr/local/lib/xray-psiphon/run.py
 
 # A symlink rather than a copy: refresh.sh calls alive.sh and sub2xray.py from
 # its own directory, which `readlink -f` resolves back to this checkout even
@@ -161,6 +178,7 @@ printf '[Service]\nReadWritePaths="-%s/telegram"\n' "$PWD" \
   > "/etc/systemd/system/xray-ui-helper@.service.d/zz-checkout.conf"
 
 systemctl daemon-reload
+! systemctl is-active -q xray-psiphon.service || systemctl restart xray-psiphon.service
 # The link that enables it still names the older place after a move.
 ! systemctl is-enabled -q xray.service || systemctl reenable -q xray.service
 

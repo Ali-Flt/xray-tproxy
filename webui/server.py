@@ -38,7 +38,7 @@ DIR = os.environ.get("XRAY_UI_DIR", "/etc/xray/ui")
 STATE = os.environ.get("XRAY_UI_STATE", "/var/lib/xray-ui")
 HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
-UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
+UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh", "xray-psiphon")
 # What the page may send on; "apply", "proxy", "check", "link", "list", "qr" and
 # "certificate" carry credentials.
 OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "list", "wg", "qr",
