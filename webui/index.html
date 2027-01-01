@@ -370,16 +370,20 @@ async function reach() {
   S.reaching = true;
   const answer = await api("/api/reach");
   S.reaching = false;
-  if (!answer.ok || !S.status || answer.broken === S.broken) return;
-  S.status.broken = S.broken = answer.broken;
+  if (!answer.ok || !S.status) return;
+  // A late answer may name a side that has been turned off since.
+  const side = S.status[answer.broken] === "warp" ? answer.broken : "";
+  if (side === S.broken) return;
+  S.status.broken = S.broken = side;
   draw();
 }
 
 async function load() {
   const s = await api("/api/status");
   if (s.ok) {
+    if (s[S.broken] !== "warp") S.broken = "";
     S.status = {...s, broken: S.broken};
-    reach();
+    if (s.before !== "off" || s.after !== "off") reach();
     $("#login").hidden = true;
     $("#loginerr").hidden = true;
     $("#app").hidden = false;
@@ -1249,10 +1253,7 @@ async function turnOff() {
   const answer = await api("/api/do", {op: "apply", mode: "", add: [], remove: [], switch: [], drop: [], put: [], fragment: {},
     links: {[side]: "off"}, free: {}, set: {}, subs: [], unsub: [], files: []});
   S.busy = null;
-  if (answer.ok && !answer.busy) {
-    delete S.draft.links[side];
-    S.broken = "";
-  }
+  if (answer.ok && !answer.busy) delete S.draft.links[side];
   await load();
   if (!S.status) return;
   say(answer.busy ? "A refresh is changing the proxies. Try again in a moment." : answer.ok ? "WARP is off." : answer.error, !answer.ok || answer.busy);
