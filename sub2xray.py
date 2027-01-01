@@ -21,10 +21,9 @@ This owns the secret-free half of the confdir. The wireguard inbound
 server key - Xray rejects an empty one, so there is no useful stub to write.
 
 Input may be a base64 subscription blob or a plain list of vless://, vmess://,
-trojan://, ss:// or hysteria2:// URIs. Anything else is counted and named on
-stderr, never
-dropped quietly - a subscription that silently halves is indistinguishable from
-one full of dead nodes.
+trojan://, ss://, hysteria2:// or socks:// URIs. Anything else is counted and
+named on stderr, never dropped quietly - a subscription that silently halves is
+indistinguishable from one full of dead nodes.
 """
 import argparse
 import base64
@@ -524,6 +523,33 @@ def parse_hysteria2(uri, tag):
     }
 
 
+def parse_socks(uri, tag):
+    """socks://<b64(user:password)>@host:port#name, or user:password in the clear.
+
+    Without a user, apps write the base64 of ":" or leave it out.
+    """
+    body = uri[len("socks://"):].split("#", 1)[0].split("?", 1)[0]
+    userinfo, _, hostport = body.rpartition("@")
+    if ":" in userinfo:
+        user, colon, password = (unquote(part) for part in userinfo.partition(":"))
+    else:
+        user, colon, password = b64d(unquote(userinfo)).partition(":")
+    if userinfo and not colon:
+        raise Refusal("socks sign-in is not user:password")
+    host, _, port = hostport.rstrip("/").rpartition(":")
+    if not host or not port.isdigit():
+        raise Refusal("socks address is not host:port")
+    settings = {"address": host.strip("[]"), "port": int(port)}
+    if user:
+        settings.update(user=user, **{"pass": password})
+    return {
+        "tag": tag,
+        "protocol": "socks",
+        "settings": settings,
+        "streamSettings": {"sockopt": dict(SOCKOPT)},
+    }
+
+
 def parse(uri, tag):
     if uri.startswith("vless://"):
         return parse_vless(uri, tag)
@@ -535,6 +561,8 @@ def parse(uri, tag):
         return parse_ss(uri, tag)
     if uri.startswith(("hysteria2://", "hy2://")):
         return parse_hysteria2(uri, tag)
+    if uri.startswith("socks://"):
+        return parse_socks(uri, tag)
     if uri.startswith(("hysteria://", "hy://")):
         # Not "unsupported": xray HAS a hysteria outbound, it just refuses
         # anything but version 2 - "version != 2". v1 is dead upstream anyway.
@@ -667,6 +695,10 @@ def to_uri(ob):
             q.update({"obfs": mask["type"], "obfs-password": mask["settings"]["password"]})
         return (f"hysteria2://{quote(auth, safe='')}@"
                 f"{_hostport(st['address'], st['port'])}?{urlencode(q)}{frag}")
+    if proto == "socks":
+        userinfo = base64.urlsafe_b64encode(
+            f"{st.get('user', '')}:{st.get('pass', '')}".encode()).decode().rstrip("=")
+        return f"socks://{userinfo}@{_hostport(st['address'], st['port'])}{frag}"
     return None
 
 
@@ -687,7 +719,7 @@ def _where(uri):
         pass
     _, at, server = body.split("?", 1)[0].rpartition("@")
     server = server.split("/", 1)[0]
-    # Only hysteria v1 has no @. In any other link, what is left may be a credential.
+    # Hysteria v1 has no @. In any other link without one, this may be a credential.
     if (at or scheme in ("hysteria", "hy")) and re.fullmatch(r"[\w.:\[\]-]+", server):
         return server
     return "address unreadable"
@@ -779,7 +811,7 @@ def build(raw, pool, xray=None):
         print(f"deduped {dupes} repeated node(s); {len(outbounds)} distinct",
               file=sys.stderr)
     if not outbounds:
-        sys.exit("no vless/vmess/trojan/ss nodes found in input")
+        sys.exit("no vless/vmess/trojan/ss/hysteria2/socks nodes found in input")
     return {"outbounds": outbounds}
 
 
@@ -1204,7 +1236,7 @@ def own_name(tag):
 
 
 PROTOCOLS = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan",
-             "shadowsocks": "Shadowsocks", "hysteria": "Hysteria2"}
+             "shadowsocks": "Shadowsocks", "hysteria": "Hysteria2", "socks": "SOCKS"}
 
 
 def describe(ob):
@@ -1220,7 +1252,8 @@ def outbound_from_link(link):
     link = link.strip()
     scheme = link.split("://", 1)[0].lower() if "://" in link else ""
     if not scheme or any(c.isspace() for c in link.split("#", 1)[0]):
-        raise Refusal("This is not one link. It should start with vless, vmess, trojan, ss or hysteria2.")
+        raise Refusal("This is not one link. "
+                      "It should start with vless, vmess, trojan, ss, hysteria2 or socks.")
     try:
         ob = parse(link, "")
         name = unquote(link.partition("#")[2])
@@ -1963,6 +1996,20 @@ def _selftest():
         except ValueError:
             pass
 
+    # asked for: a phone's SOCKS proxy, added by the link its app gives, where
+    # "Og" is base64 for an empty user and password
+    phone = parse("socks://Og@192.168.1.20:20808#phone", "prox-s5")
+    assert phone == {"tag": "prox-s5", "protocol": "socks",
+                     "settings": {"address": "192.168.1.20", "port": 20808},
+                     "streamSettings": {"sockopt": {"mark": FWMARK}}}, phone
+    assert to_uri(phone) == "socks://Og@192.168.1.20:20808#prox-s5", to_uri(phone)
+    for userinfo in ("Og==@", "Og%3D%3D@", ":@", "@", ""):
+        assert parse(f"socks://{userinfo}192.168.1.20:20808", "prox-s5") == phone, userinfo
+    # the base64 of "me:p>?:w~~", in both alphabets, and the same in the clear
+    for userinfo in ("bWU6cD4/Ond+fg==", "bWU6cD4_Ond-fg", "me:p%3E%3F%3Aw~~"):
+        st = parse(f"socks://{userinfo}@s.example:1080", "t")["settings"]
+        assert st == {"address": "s.example", "port": 1080, "user": "me", "pass": "p>?:w~~"}, st
+
     # ---- links current xray refuses never reach the confdir --------------
     # One of them stops xray from loading every pool, not just its own node.
     tls = "vless://u@a.com:443?security=tls"
@@ -2142,6 +2189,8 @@ def _selftest():
         f"ss://2022-blake3-aes-256-gcm:{k1}:{k2}@s.com:8388#keys",
         "hysteria2://p%40ss@h.example:8443?sni=a.b#Oslo",
         "hysteria2://user:p%40ss@h.example:8443?obfs=salamander&obfs-password=o%2Bb#Oslo",
+        "socks://Og@192.168.1.20:20808#phone",
+        "socks://bWU6cD4_Ond-fg@[2001:db8::1]:1080#v6",
     ):
         ob = parse(u, "prox-rt-1")
         back = to_uri(ob)
@@ -2218,6 +2267,9 @@ def _selftest():
             "h.com:443 - hysteria v1: xray's hysteria outbound only speaks version 2",
         "trojan://pw@[2001:db8::1]:80?security=none&path=/@x":
             "[2001:db8::1]:80 - trojan without TLS: xray allows it only to a private IP",
+        "socks://Og@:1080": ":1080 - socks address is not host:port",
+        "socks://me:pw": "address unreadable - socks address is not host:port",
+        "socks://" + b64("me") + "@s.com:1080": "s.com:1080 - socks sign-in is not user:password",
         "ssr://" + b64("r.com:1:pw"): "address unreadable - no ssr outbound exists in xray-core",
     }
     buf3, old3 = io.StringIO(), sys.stderr
@@ -2706,6 +2758,8 @@ def _selftest_off():
     ob, given = outbound_from_link(link)
     assert (ob["protocol"], given) == ("vmess", "Oslo 1"), (ob, given)
     assert outbound_from_link("trojan://pw@t.example:443#My%20home")[1] == "My home"
+    ob, given = outbound_from_link("socks://Og@192.168.1.20:20808#phone")
+    assert (given, describe(ob)) == ("phone", {"proto": "SOCKS", "addr": "192.168.1.20:20808"}), ob
     for bad in ("trojan://pw@a.example:443 trojan://pw@b.example:443", "ss://broken"):
         try:
             outbound_from_link(bad)
@@ -2751,7 +2805,8 @@ def _selftest_xray(xray):
         psk = base64.b64encode(bytes(16 if "aes-128" in method else 32)).decode()
         links.append(f"ss://{method}:{quote(psk, safe='')}@a.com:443")
     links += ["hysteria2://pw@a.com:443?sni=b.com",
-              "hysteria2://pw@a.com:443?obfs=salamander&obfs-password=ob"]
+              "hysteria2://pw@a.com:443?obfs=salamander&obfs-password=ob",
+              "socks://Og@10.0.0.1:1080", "socks://bWU6cHc@a.com:1080"]
     refused = [f"vless://{uid}@a.com:443", "trojan://pw@a.com:443?security=none",
                f"vless://{uid}@a.com:443?security=tls&type=quic",
                f"vless://{uid}@a.com:443?security=reality&pbk={key}&type=ws",
@@ -2767,7 +2822,7 @@ def _selftest_xray(xray):
                f"vless://{uid}@a.com:443?security=reality&pbk={key[:20]}",
                f"vless://{uid}@a.com:443?security=reality&pbk={key}&sid=xyz",
                "ss://2022-blake3-aes-256-gcm:c2hvcnQ%3D@a.com:443",
-               "trojan://@a.com:443", "trojan://pw@a.com:70000"]
+               "trojan://@a.com:443", "trojan://pw@a.com:70000", "socks://Og@a.com:70000"]
     outbounds = build("\n".join(links + refused), "real", xray)["outbounds"]
     assert len(outbounds) == len(links), (len(outbounds), len(links))
     import tempfile

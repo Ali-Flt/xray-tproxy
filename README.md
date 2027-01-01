@@ -68,7 +68,8 @@ Treat a downloaded log as a secret.
 
 ### Proxies
 
-**Add proxy** takes one link (`vless`, `vmess`, `trojan`, `ss` or `hysteria2`) or one xray outbound as JSON.
+**Add proxy** takes one link (`vless`, `vmess`, `trojan`, `ss`, `hysteria2` or `socks`) or one xray outbound as JSON.
+SOCKS does not encrypt, so a `socks` link suits a proxy on your own network, such as an app on your phone.
 Your own proxies are kept in `60-manual.json`, tagged `prox-manual-<name>`, so the balancer picks among them too.
 A refresh never changes or removes them, and they are not published, so Telegram does not get them.
 The page sets the tag and the mark the capture needs.
