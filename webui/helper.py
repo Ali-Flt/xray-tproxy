@@ -699,6 +699,13 @@ def one_proxy(tag):
         raise Refusal(str(e))
 
 
+def one_link(tag, key):
+    try:
+        return {"text": sub2xray.proxy_link(CONFDIR, DISABLED, tag, key)}
+    except sub2xray.Refusal as e:
+        raise Refusal(str(e))
+
+
 def working_list(block):
     links = published()
     if not links:
@@ -735,7 +742,8 @@ def answer(request):
                         "switch": list, "set": dict, "subs": list, "unsub": list, "files": list},
               "settings": {}, "wg": {"name": str, "add": bool}, "qr": {"name": str},
               "password": {"password": str}, "certificate": {"cert": str, "key": str}, "moved": {},
-              "proxies": {}, "proxy": {"tag": str}, "list": {"block": bool},
+              "proxies": {}, "proxy": {"tag": str}, "link": {"tag": str, "id": str},
+              "list": {"block": bool},
               "check": {"form": str, "text": str, "name": str}}
     op = request.get("op") if isinstance(request, dict) else None
     shape = shapes.get(op) if isinstance(op, str) else None
@@ -751,6 +759,8 @@ def answer(request):
         return proxies()
     if op == "proxy":
         return one_proxy(request["tag"])
+    if op == "link":
+        return one_link(request["tag"], request["id"])
     if op == "check":
         return check(request["form"], request["text"], request["name"])
     if op == "list":
@@ -1228,6 +1238,37 @@ def selftest():
         assert change(put=[put("custom", json.dumps(custom), "json")])["ok"]
         assert ask({"op": "proxy", "tag": "prox-manual-custom"})["link"] == ""
         ok("an edit keeps the name; what a link cannot say is offered as JSON only")
+
+        # asked for: copy the link of one proxy, your own and the subscriptions'
+        def copied(name):
+            p = listed()[name]
+            return ask({"op": "link", "tag": p["tag"], "id": p["id"]})
+
+        assert copied("tokyo") == {"ok": True, "text": "trojan://secretpw@osaka.example:443"
+                                   "?sni=tokyo.example&fp=chrome&security=tls#prox-manual-tokyo"}, copied("tokyo")
+        with open(pool_file) as f:
+            pool_before = f.read()
+        ws = vless("prox-main-3", "two.example")
+        ws["streamSettings"].update(network="ws", wsSettings={"path": "/ws", "host": "two.example"})
+        with open(pool_file, "w") as f:
+            json.dump({"outbounds": [*json.loads(pool_before)["outbounds"], ws]}, f)
+        two = "vless://11111111-1111-4111-8111-111111111111@two.example:443?"
+        assert [copied(n)["text"] for n in ("main-2", "main-3")] == [
+            two + "security=tls#prox-main-2",
+            two + "type=ws&path=%2Fws&host=two.example&security=tls#prox-main-3"]
+        with open(pool_file, "w") as f:
+            f.write(pool_before)
+        key = listed()["main-1"]["id"]
+        assert change(switch=[{"id": key, "on": False}])["ok"]
+        assert copied("main-1")["text"] == two.replace("two", "one") + "security=tls#prox-main-1"
+        assert change(switch=[{"id": key, "on": True}])["ok"]
+        ok("one proxy's link is given, also of one that is off or shares its server")
+
+        assert ask({"op": "link", "tag": "prox-main-2", "id": key}) == {
+            "ok": False, "error": "That proxy is no longer there."}
+        assert copied("custom") == {"ok": False, "error": "No link can hold all of this proxy's "
+                                    "settings. Edit shows them as JSON."}, copied("custom")
+        ok("a tag a refresh gave to another proxy, or settings a link would lose, give no link")
 
         key = listed()["custom"]["id"]
         assert change(switch=[{"id": key, "on": False}])["restarted"]

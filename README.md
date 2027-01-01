@@ -55,6 +55,7 @@ The page can:
 - run a refresh now, and turn the refresh schedule on and off
 - add your own proxies from a link or from JSON, edit and remove them
 - turn any proxy off and on, your own and the subscriptions'
+- copy any one proxy as a link
 - copy the published list, as links or as one block
 - switch between sending only the listed sites through the proxies and sending everything
 - add sites to the list and remove them
@@ -82,6 +83,13 @@ If none of your own proxies is on and the subscriptions offer only proxies that 
 **Failing since** means xray's own test of that proxy failed lately and since xray last started.
 Lately is the last 60 minutes, or what you set under Count failures over the last.
 **No failure seen** means only that: it is not proof that the proxy answered.
+
+**Copy link** copies one proxy as a link, whether it is on or off.
+The link is the one `sub2xray.py export` writes, with the proxy's tag as its name.
+The page gets the link from the router only when you press it.
+A proxy added as JSON may have settings that no link can hold; its row then says so, and **Edit** shows the JSON.
+If the browser does not let the page copy, the link appears selected in the proxy's row.
+A link contains the proxy's credential, so treat it as a secret.
 
 The page refuses a link or JSON that xray does not accept, a name already in use, and turning off the last proxy.
 

@@ -38,9 +38,9 @@ HELPER = os.environ.get("XRAY_UI_HELPER", "/run/xray-ui/helper.sock")
 PAGE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "index.html")
 COOKIE = "__Host-session"
 UNITS = ("xray", "xray-nftables", "xray-refresh.timer", "xray-refresh")
-# What the page may send on; "apply", "proxy", "check", "list", "qr" and
+# What the page may send on; "apply", "proxy", "check", "link", "list", "qr" and
 # "certificate" carry credentials.
-OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "list", "wg", "qr",
+OPS = ("on", "off", "refresh", "schedule", "apply", "check", "proxy", "link", "list", "wg", "qr",
        "certificate")
 SCRYPT = {"n": 2 ** 14, "r": 8, "p": 1}
 FREE_TRIES, FIRST_WAIT = 5, 60
@@ -470,9 +470,9 @@ def selftest():
 
         del asked[:]
         assert call("GET", "/api/proxies", cookie=session)[0] == 200
-        for op in ("apply", "check", "proxy", "list"):
+        for op in ("apply", "check", "proxy", "link", "list"):
             assert call("POST", "/api/do", {"op": op}, session)[0] == 200, op
-        assert [a["op"] for a in asked] == ["proxies", "apply", "check", "proxy", "list"], asked
+        assert [a["op"] for a in asked] == ["proxies", "apply", "check", "proxy", "link", "list"], asked
         ok("signed in, the proxy requests reach the helper")
 
         server.shutdown()

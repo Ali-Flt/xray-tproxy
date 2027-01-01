@@ -1275,6 +1275,21 @@ def new_proxy(form, text, name, xray):
     return clean, ob
 
 
+def proxy_link(outdir, disabled, tag, key):
+    """One proxy as the link `export` writes for it.
+
+    Found by both: a refresh gives a tag to another proxy, and one server
+    offered over two transports has one key.
+    """
+    for origin, ob, _ in proxy_entries(outdir, disabled):
+        if ob["tag"] == tag and proxy_key(ob) == key:
+            # your own may come from JSON, with settings a link would lose
+            if origin or proxy_forms(ob)["link"]:
+                return to_uri(ob)
+            raise Refusal("No link can hold all of this proxy's settings. Edit shows them as JSON.")
+    raise Refusal("That proxy is no longer there.")
+
+
 def own_proxy(outdir, disabled, tag):
     for origin, ob, _ in proxy_entries(outdir, disabled):
         if not origin and ob["tag"] == tag:

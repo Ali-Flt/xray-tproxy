@@ -23,10 +23,14 @@ textarea{min-height:92px;resize:vertical;font:12.5px/1.5 ui-monospace,monospace}
 input:focus,select:focus,textarea:focus{border-color:var(--px)}
 h4{margin:0;font-size:15px;font-weight:600}
 .lead{margin-bottom:12px}
-.prx{grid-template-columns:auto minmax(0,1.1fr) 90px minmax(0,1.5fr) minmax(0,1.1fr) 118px}
+.prx{grid-template-columns:auto minmax(0,1.1fr) 90px minmax(0,1.5fr) minmax(0,1.1fr) 196px}
 .prx .a{overflow-wrap:anywhere;font:12.5px/1.55 ui-monospace,monospace}.prx .n{overflow-wrap:anywhere}.prx .e{display:flex;justify-content:flex-end}
 .prx.off .n,.prx.off .a,.prx.off .t{color:var(--mut)}
 .prx .sw:disabled{opacity:.5}
+.prx .under{grid-column:2/-1;display:grid;gap:6px}
+@media (max-width:900px){
+ .prx{grid-template-columns:auto minmax(0,1fr) auto}.prx .t{display:none}.prx .a,.prx .s{grid-column:2/4}.prx .e{grid-column:3;grid-row:1}
+}
 .form{background:var(--s2);border:1px solid var(--ln);border-radius:6px;padding:14px;margin:4px 0 12px;display:grid;gap:10px}
 .form label{display:grid;gap:4px;font-weight:500}.form .top{margin:0}
 .sw{display:inline-flex;align-items:center;gap:9px;background:none!important;border:0;padding:2px 0;min-height:28px;text-align:start}
@@ -93,7 +97,7 @@ pre .bad{color:var(--bad)}pre em{font-style:normal;color:var(--px);background:va
  .add select{width:100%}
  .two{grid-template-columns:minmax(0,1fr)}
  .svc{grid-template-columns:minmax(0,1fr) auto}.svc>:nth-child(2){grid-column:1}.svc>:nth-child(3){grid-column:2;grid-row:1/span 2}
- .prx{grid-template-columns:auto minmax(0,1fr) auto}.prx .t{display:none}.prx .a{grid-column:2/4}.prx .s{grid-column:2}.prx .e{grid-column:3;grid-row:1}
+ #own .e{grid-column:2/4;grid-row:auto;justify-content:flex-start;margin-inline-start:-9px}
  .hd .m{display:none}
  .seg{display:grid;grid-template-columns:1fr 1fr;width:100%;gap:1px;background:var(--ln)}.seg button{background:var(--s2)}
 }
@@ -275,6 +279,7 @@ function signedOut() {
   S.settings = S.qr = null;
   S.open = "";
   closeForm();
+  hideLink();
   S.draft = clean();
   S.waiting = false;
   $("#app").hidden = true;
@@ -687,6 +692,7 @@ function proxyRow(p) {
     : p.failing ? state({state: "bad", text: "Failing since " + p.failing})
     : state({state: "ok", text: "No failure seen"});
   const actions = el("span", {className: "e"});
+  if (!added && !edit) actions.append(button("Copy link", {link: p.id, tag: p.tag}, {className: "q", ariaLabel: "Copy link of " + name}));
   if (!p.from) for (const [word, kind] of [["Edit", "edit"], ["Remove", "drop"]]) {
     const b = el("button", {type: "button", className: "q", textContent: word});
     b.dataset[kind] = added ? "+" + name : p.tag;
@@ -818,6 +824,31 @@ async function copyList(block) {
     say("Your browser did not let this page copy. The list is selected below the buttons; copy it there.", true);
   }
 }
+
+// It answers in the proxy's own row, because the note at the top may be out of sight.
+async function copyLink(b) {
+  const {link: id, tag} = b.dataset;
+  const answer = await api("/api/do", {op: "link", tag, id});
+  hideLink();
+  let why = answer.error;
+  if (answer.ok) try {
+    await navigator.clipboard.writeText(answer.text);
+    b.style.minWidth = b.getBoundingClientRect().width + "px";
+    b.textContent = "Copied";
+    setTimeout(() => { b.textContent = "Copy link"; }, 2000);
+    return;
+  } catch {                         // the browser keeps its clipboard to itself
+    why = "Your browser did not let this page copy. The link is selected below; copy it there.";
+  }
+  const under = el("div", {className: "under"}, el("p", {className: "err", role: "alert", textContent: why}));
+  b.closest(".row").append(under);
+  if (!answer.ok) return;
+  const box = el("textarea", {readOnly: true, value: answer.text, ariaLabel: "Link"});
+  under.append(box);
+  box.select();
+}
+
+const hideLink = () => $(".under")?.remove();
 
 function draw() {
   const s = S.status;
@@ -1045,6 +1076,7 @@ document.addEventListener("click", e => {
     drawForm();
   }
   if (b.dataset.edit) openForm(b.dataset.edit);
+  if (b.dataset.link) copyLink(b);
   if (b.dataset.copy !== undefined) copyList(b.dataset.copy === "block");
   if (b.dataset.switch || b.dataset.drop) {
     const d = S.draft;
